@@ -32,7 +32,7 @@ Search Router starts off. Turn it on in **Settings → Tweaks → Search Router*
 | Shift-Return or `!g ` | Use your default engine for a question. |
 | Option-Return or `!ai ` | Ask AI even for a short phrase. |
 
-The rules run on your Mac and can misclassify queries. Radian still handles selected suggestions, site searches, private windows and its own search suggestions as you type.
+The rules run on your Mac and can misclassify queries. The router only acts when the highlighted row is a search for the text you typed. Radian handles inline addresses, bookmarks, history, tab switches, manually selected suggestions, site searches and private windows.
 
 Choose **AI Search** in the same section to switch between ChatGPT (the default), Gemini, Claude and Perplexity. When you start typing, the tweak asks Radian to prefetch the selected provider’s page in your current space. That provider may receive a visit even if you never submit a search. The prefetch contains no search text. Radian decides whether it can reuse the page.
 

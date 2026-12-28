@@ -26,7 +26,7 @@ static NSString *Destination(NSString *home) {
 static void Prepare(NSTextField *field) {
     if (!sRouter->on || ![field isKindOfClass:NSTextField.class] ||
         ![field.delegate isKindOfClass:RTClass(RTRadianFieldCoordinator)] ||
-        ![RTOmnibox query:field.delegate] || !field.window) return;
+        ![RTOmnibox canPrepare:field.delegate] || !field.window) return;
     NSString *home = [RTOmnibox home:RTDefaults()];
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSObject *profile = [RTSpaces searchProfileIn:field.window];
@@ -104,18 +104,21 @@ static BOOL Command(id self, SEL cmd, NSControl *field, NSTextView *editor, SEL 
 
     NSEvent *event = NSApp.currentEvent;
     NSEventModifierFlags flags = event.modifierFlags;
-    if (event.type != NSEventTypeKeyDown || (event.keyCode != 36 && event.keyCode != 76) ||
+    if (event.type != NSEventTypeKeyDown || event.isARepeat || (event.keyCode != 36 && event.keyCode != 76) ||
         (flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
         return sCommand(self, cmd, field, editor, action);
 
-    NSString *query = [RTOmnibox query:self];
+    if (!editor.textStorage || field.currentEditor != editor || editor.window != field.window)
+        return sCommand(self, cmd, field, editor, action);
+    NSString *query = [RTOmnibox query:self editorText:editor.string];
     if (!query.length || !field.window || ![[RTSpaces alloc] initWithWindow:field.window])
         return sCommand(self, cmd, field, editor, action);
 
     NSString *replacement = [RTOmnibox replacement:query shift:(flags & NSEventModifierFlagShift) != 0
         option:(flags & NSEventModifierFlagOption) != 0 defaults:RTDefaults()
         route:^NSString *(NSString *home, NSString *prompt) { return Route(field.window, home, prompt); }];
-    if (replacement) {
+    if (!replacement) return sCommand(self, cmd, field, editor, action);
+    if (![replacement isEqualToString:query]) {
         // Let the normal edit and submit paths update selection, tab and history together.
         NSRange range = NSMakeRange(0, editor.string.length);
         if (!replacement.length || ![editor shouldChangeTextInRange:range replacementString:replacement]) {
@@ -124,6 +127,7 @@ static BOOL Command(id self, SEL cmd, NSControl *field, NSTextView *editor, SEL 
             return YES;
         }
         [editor.textStorage replaceCharactersInRange:range withString:replacement];
+        editor.selectedRange = NSMakeRange(replacement.length, 0);
         [editor didChangeText];
     }
     // Shift and Option can arrive as line breaks. Radian submits on insertNewline: only.

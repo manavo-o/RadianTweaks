@@ -23,7 +23,7 @@ enum SearchRoute: Equatable {
         #"^[^\p{L}\p{N}_]*(?:(?:who|whom|whose|where|when|which|can|could|would|should|will|shall|may|might|must|am|is|are|was|were|do|did|has|have|had)(?:['’](?:s|re|d|ll|ve))?|(?:can|couldn|wouldn|shouldn|won|mustn|isn|aren|wasn|weren|don|didn|doesn|hasn|haven|hadn)['’]t)\s+.*[\p{L}\p{N}]"#)
 
     static func decide(_ input: String, shift: Bool = false, option: Bool = false, legacy: Bool = false) -> Self {
-        let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = input.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard let first = query.split(maxSplits: 1, whereSeparator: \.isWhitespace).first else { return .unchanged }
         let prefix = first.lowercased()
         if ["!g", "!ai"].contains(prefix) {
@@ -31,14 +31,18 @@ enum SearchRoute: Equatable {
             guard !rest.isEmpty else { return .unchanged }
             return shift || prefix == "!g" ? .normal(rest) : .ai(rest)
         }
-        if option && !shift { return .ai(query) }
-        // Keep URLs (including their query strings), hostnames, paths and other bangs in Radian.
-        guard !prefix.hasPrefix("!"), !prefix.hasPrefix("/"), !prefix.hasPrefix("~/"),
-              !prefix.contains("://"), !prefix.contains("@"),
-              prefix.range(of: #"^[a-z][a-z0-9+.-]*:.|^(localhost|\[[\da-f:]+\]|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+)(?:[/:?#]|$)"#, options: .regularExpression) == nil
+        // A time or abbreviation can start a question ("12:30 what is open?").
+        let singleToken = first.count == query.count
+        let abbreviation = !singleToken && prefix.hasSuffix(".")
+        // Even with the legacy search engine, never rewrite an address as a search.
+        guard !prefix.hasPrefix("!"), !prefix.contains("@"), !prefix.contains("://"),
+              prefix.range(of: #"^(?:/|\.{1,2}/|~[\w.-]*/|[a-z][a-z0-9+.-]*:.|javascript:)"#, options: .regularExpression) == nil,
+              abbreviation || prefix.range(of: #"^(?:localhost|[\w-]+(?:\.[\w-]+)+|\[[a-f0-9:.]+(?:%[\w.-]+)?\])\.?(?:[/:?#\\]|$)"#, options: .regularExpression) == nil,
+              !singleToken || prefix.range(of: #"^[\w-]+:\d{1,5}(?:[/?#\\]|$)"#, options: .regularExpression) == nil
         else { return .unchanged }
+        if shift { return .normal(query) }
+        if option { return .ai(query) }
         let normal: Self = legacy ? .normal(query) : .unchanged
-        guard !shift else { return normal }
         let lower = query.lowercased()
         if lower.contains("?") || starter.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) != nil ||
             lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" }).contains(where: { keywords.contains(String($0)) }) {
