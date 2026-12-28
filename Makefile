@@ -13,12 +13,13 @@ DYLIB := $(shell find src/dylib -name '*.m' ! -name Inspect.m ! -name Background
 OBJS := $(DYLIB:src/dylib/%.m=build/obj/%.o) build/swift.o
 # Scripts for web pages go into the binaries as they are.
 PAGE := src/dylib/Patches/Passkeys/page.js
+ROUTER := src/dylib/Patches/SearchRouter/submit.js
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
-LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE))
+LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(call embed,__router_js,$(ROUTER))
 
 all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGE)
+build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(ROUTER)
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -54,7 +55,20 @@ $(BUN):
 	scripts/get-bun
 
 # Everything that runs without Radian.
-check: check-patches check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
+check: check-search-router check-patches check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
+
+check-search-router: build/search-router-test build/search-navigation-test
+	@$<
+	@build/search-navigation-test
+	@node tests/search-router.cjs
+
+build/search-navigation-test: tests/search-navigation.m src/dylib/StdPatch/Web.m $(HEADERS)
+	@mkdir -p build
+	clang $(CFLAGS) -framework AppKit -o $@ $(filter %.m,$^)
+
+build/search-router-test: tests/search-router.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
+	@mkdir -p build
+	swiftc -target $(TARGET) -parse-as-library -o $@ $^
 
 check-patches: build/patches.json
 	@scripts/check-patches
@@ -79,7 +93,7 @@ test: all build/Inspect.dylib
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(ROUTER)
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton
@@ -89,4 +103,4 @@ patch:
 clean:
 	rm -rf build cli/target
 
-.PHONY: all test patch check check-patches check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean
+.PHONY: all test patch check check-search-router check-patches check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean

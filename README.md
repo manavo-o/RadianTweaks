@@ -22,6 +22,26 @@ macOS can stop you at two points:
 
 To remove everything, choose **Remove RadianTweaks** at the bottom of the Tweaks page.
 
+## Search Router
+
+Search Router starts off. Turn it on in **Settings → Tweaks → Search Router**. If your default engine is the old Local Router, this tweak uses Google for ordinary searches while enabled. Choose a regular default engine in Radian before retiring the old server. You can disable the old extension. This tweak needs neither the extension nor the local server.
+
+| In the address bar or command bar | What happens |
+|---|---|
+| Return | Questions such as `can I use Rust`, `weather?` and `rust vs swift` go to AI. Ordinary searches use your default engine. |
+| Shift-Return or `!g ` | Use your default engine for a question. |
+| Option-Return or `!ai ` | Ask AI even for a short phrase. |
+
+The rules run on your Mac and can misclassify queries. Radian still handles selected suggestions, site searches, private windows and its own search suggestions as you type.
+
+Choose **AI Search** in the same section to switch between ChatGPT (the default), Gemini, Claude and Perplexity. When you start typing, the tweak asks Radian to prefetch the selected provider’s page in your current space. That provider may receive a visit even if you never submit a search. The prefetch contains no search text. Radian decides whether it can reuse the page.
+
+ChatGPT uses **Instant** with **Web search**. Gemini uses **Search Google**. Claude enables **Web search** if needed, which may also affect later chats. Gemini and Claude keep their selected model. Perplexity uses its search URL, which can put the query in browser history.
+
+For the three chat sites, a one-time URL identifies the request. The prompt stays in memory until the matching page opens. The router replaces existing composer text in that page and briefly offers **Copy previous draft** for a different draft. It checks the text, account and Send button before clicking once. Typing or clicking in the page cancels the attempt. Afterward it watches for the same text being restored when you return to a new chat, without clearing unrelated site data.
+
+Sign in first. If the site changes its controls, redirects to sign-in or takes too long, automatic submission may stop. If **Copy search prompt** appears, use it to finish manually.
+
 ## Passkeys
 
 Apple only lets browsers it has approved use passkeys, and Radian isn't one yet. With **Passkeys** on, a small Safari window asks for them instead, with your passkeys from Apple Passwords. If Safari wasn't open, it closes again afterwards.
