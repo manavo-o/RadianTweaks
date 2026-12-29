@@ -130,20 +130,6 @@ private func elements(_ array: Any?) -> [Any] { array.map { Mirror(reflecting: $
         self.active = active
     }
 
-    /// The command bar can open before the first tab has a CEF session.
-    /// Use only the active space’s already initialized browsing profile.
-    @objc static func searchProfile(in window: NSWindow) -> NSObject? {
-        guard let model = child(window.windowController, "model"),
-              let mode = child(child(model, "request"), "mode"), "\(mode)" == "normal",
-              let active = raw(child(model, "_activeSpace")) as? Int,
-              let host = child(model, "host"),
-              let data = all(host).first(where: { $0.number == active })?.data, !data.isEmpty else { return nil }
-        for (id, profile) in pairs(child(child(host, "registry"), "_dataProfiles")) where raw(id) as? String == data {
-            return child(child(profile, "backend"), "bridge") as? NSObject
-        }
-        return nil
-    }
-
     /// The number of the one whose icon is showing. During a swipe that's already the next one.
     @objc(shownIn:state:) static func shown(in window: NSWindow, state: Any) -> NSNumber? {
         (raw(child(state, "_previewProfileSpace")) as? Int ?? raw(child(child(window.windowController, "model"), "_activeSpace")) as? Int).map { NSNumber(value: $0) }

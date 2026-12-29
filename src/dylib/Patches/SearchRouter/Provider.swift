@@ -2,21 +2,22 @@ import Foundation
 
 enum SearchProvider: String, CaseIterable {
     case chatGPT = "ChatGPT"
-    case gemini = "Gemini"
+    case google = "Google AI Mode"
     case claude = "Claude"
     case perplexity = "Perplexity"
 
-    var home: String {
+    func address(_ prompt: String) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let query = prompt.addingPercentEncoding(withAllowedCharacters: safe)!
         switch self {
-        case .chatGPT: return "https://chatgpt.com/"
-        case .gemini: return "https://gemini.google.com/app"
-        case .claude: return "https://claude.ai/new"
-        case .perplexity: return "https://www.perplexity.ai/"
+        case .chatGPT: return "https://chatgpt.com/?q=\(query)&hints=search"
+        case .google: return "https://www.google.com/search?udm=50&q=\(query)"
+        case .claude: return "https://claude.ai/new?q=\(query)"
+        case .perplexity: return "https://www.perplexity.ai/search?q=\(query)"
         }
     }
 
     static func selected(in defaults: UserDefaults) -> Self {
-        if let name = defaults.string(forKey: "searchProvider"), let provider = Self(rawValue: name) { return provider }
-        return defaults.bool(forKey: "searchPerplexity") ? .perplexity : .chatGPT
+        Self(rawValue: defaults.string(forKey: "searchProvider") ?? "") ?? .chatGPT
     }
 }

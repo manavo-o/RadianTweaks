@@ -17,20 +17,24 @@ private struct Field { var autocomplete: Model? }
 private class Coordinator: NSObject { var parent = Field() }
 
 @main struct Tests {
-    static func main() {
+    static func main() throws {
         let suite = "com.radiantweaks.test.\(UUID().uuidString)"
         let settingsStore = UserDefaults(suiteName: suite)!
         defer { settingsStore.removePersistentDomain(forName: suite) }
         precondition(SearchProvider.selected(in: settingsStore) == .chatGPT)
-        settingsStore.set(true, forKey: "searchPerplexity")
-        precondition(SearchProvider.selected(in: settingsStore) == .perplexity)
+        let encoded = "a%2Bb%20%26%20%23%F0%9F%A6%80"
+        let targets: [SearchProvider: String] = [
+            .chatGPT: "https://chatgpt.com/?q=\(encoded)&hints=search",
+            .google: "https://www.google.com/search?udm=50&q=\(encoded)",
+            .claude: "https://claude.ai/new?q=\(encoded)",
+            .perplexity: "https://www.perplexity.ai/search?q=\(encoded)",
+        ]
         for provider in SearchProvider.allCases {
             settingsStore.set(provider.rawValue, forKey: "searchProvider")
-            let target = Omnibox.replacement("why?", shift: false, option: false, defaults: settingsStore) { home, prompt in
-                precondition(prompt == "why?")
-                return home
-            }
-            precondition(target == (provider == .perplexity ? SearchRoute.perplexity("why?") : provider.home))
+            let target = Omnibox.replacement("!ai a+b & #🦀", shift: false, option: false, automatic: false, defaults: settingsStore)
+            precondition(target == targets[provider])
+            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: false, defaults: settingsStore) == nil)
+            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: true, defaults: settingsStore) == provider.address("why?"))
         }
         let coordinator = Coordinator(), model = Model()
         precondition(Omnibox.query(coordinator, editorText: "why?") == nil)
@@ -68,39 +72,64 @@ private class Coordinator: NSObject { var parent = Field() }
         model._mode = .iCloudTabs
         precondition(Omnibox.query(coordinator, editorText: "why?") == nil)
 
-        for q in ["what is rust", "HOW fast", "weather?", "rust vs swift", "deOs this work", "what—now",
-                  "Who’s there", "whyY me", "can’t I", "“Is 日本 open”", "tea vresus coffee", "howw fast",
-                  "12:30 what is open", "e.g. what is rust", "2024?", "1/2?", "what is ci/cd"] {
-            precondition(SearchRoute.decide(q) == .ai(q), q)
-            precondition(SearchRoute.decide(q, shift: true) == .normal(q))
+        for q in ["what is rust", "weather?", "rust vs swift", "explain monads", "can I use Rust", "why is the sky blue"] {
+            precondition(SearchRoute.decide(q) == .unchanged, q)
+            precondition(SearchRoute.decide(q, automatic: true) == .ai(q), q)
+            precondition(SearchRoute.decide(q, shift: true, automatic: true) == .normal(q))
         }
-        for q in ["the who", "docs", "can-opener", "what日本", "love is blind", "whatsapp", "why_not", "is ...",
+        for q in ["will smith", "can opener", "vs code download", "explain", "the who", "docs", "can-opener", "whatsapp",
                   "https://example.org/?why", "why.com/test?q=1", "localhost:3000/?x", "file:///why", "who@example.org?",
                   "can", "dose calculator", "why.test", "show", "", "!ai", "!g", "!w what is this"] {
             precondition(SearchRoute.decide(q) == .unchanged, q)
+            precondition(SearchRoute.decide(q, automatic: true) == .unchanged, q)
         }
         for address in ["example.com./?why", "localhost.", "my_service:3000", "[::ffff:127.0.0.1]/?q",
                         "[fe80::1%en0]/?why", "3d-printer:80/?x", "javascript: alert('why?')", "../what",
                         "./why", "~alice/how", "example.org\\what", "\u{FEFF}example.org/?why", "!w why"] {
-            for legacy in [false, true] {
-                precondition(SearchRoute.decide(address, legacy: legacy) == .unchanged, address)
-                precondition(SearchRoute.decide(address, option: true, legacy: legacy) == .unchanged, address)
-                precondition(SearchRoute.decide(address, shift: true, legacy: legacy) == .unchanged, address)
+            for automatic in [false, true] {
+                precondition(SearchRoute.decide(address, automatic: automatic) == .unchanged, address)
+                precondition(SearchRoute.decide(address, option: true, automatic: automatic) == .unchanged, address)
+                precondition(SearchRoute.decide(address, shift: true, automatic: automatic) == .unchanged, address)
             }
         }
-        precondition(SearchRoute.decide(" !G\twhy? ") == .normal("why?"))
+        precondition(SearchRoute.decide(" !G\twhy? ", automatic: true) == .normal("why?"))
         precondition(SearchRoute.decide("!ai docs") == .ai("docs"))
         precondition(SearchRoute.decide("!ai docs", shift: true) == .normal("docs"))
         precondition(SearchRoute.decide("docs", option: true) == .ai("docs"))
         precondition(SearchRoute.decide("why?", shift: true, option: true) == .normal("why?"))
-        precondition(SearchRoute.perplexity("a+b & #🦀") == "https://www.perplexity.ai/search?q=a%2Bb%20%26%20%23%F0%9F%A6%80")
-        let settings = #"{"engine":"local","customEngines":[{"id":"local","name":"Local Router","address":"http://127.0.0.1:18765/?q=%s"}]}"#
-        precondition(SearchRoute.usesLocalRouter(Data(settings.utf8)))
-        precondition(!SearchRoute.usesLocalRouter(Data(settings.replacingOccurrences(of: "127.0.0.1", with: "example.org").utf8)))
-        precondition(SearchRoute.decide("why?", shift: true, legacy: true) == .normal("why?"))
-        precondition(SearchRoute.decide("rust docs", legacy: true) == .normal("rust docs"))
-        precondition(SearchRoute.decide("example.org/?why", legacy: true) == .unchanged)
-        precondition(SearchRoute.google("why?") == "https://www.google.com/search?q=why%3F")
+        precondition(SearchRoute.decide("!g why?") == .unchanged)
+        precondition(SearchRoute.decide("why?", shift: true) == .unchanged)
+        precondition(SearchRoute.decide(String(repeating: "why ", count: 600) + "?", automatic: true) == .unchanged)
+
+        // Reject repetitions across splits, including punctuation and case variants.
+        var seen = Set<String>()
+        func read(_ path: String) throws -> [(String, Bool)] {
+            let file = try String(contentsOfFile: path, encoding: .utf8)
+            return file.split(separator: "\n").map { line in
+                let fields = line.split(separator: "\t")
+                precondition(fields.count == 2 && ["ai", "web"].contains(fields[0]), String(line))
+                let query = String(fields[1])
+                let key = query.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+                precondition(!key.isEmpty && seen.insert(key).inserted, query)
+                return (query, fields[0] == "ai")
+            }
+        }
+        _ = try read("scripts/search-intent.tsv")
+        func evaluate(_ path: String, web: Int, ai: Int, maxFalsePositives: Int, maxMissed: Int) throws {
+            let rows = try read(path)
+            precondition(rows.count == web + ai && rows.filter { $0.1 }.count == ai)
+            var falsePositives = 0, missed = 0
+            for (query, expectedAI) in rows {
+                let routed = SearchRoute.decide(query, automatic: true) == .ai(query)
+                if routed && !expectedAI { falsePositives += 1 }
+                if !routed && expectedAI { missed += 1 }
+            }
+            print("\(path) — \(rows.count - falsePositives - missed)/\(rows.count) correct, \(falsePositives) false positives, \(missed) missed requests")
+            precondition(falsePositives <= maxFalsePositives && missed <= maxMissed)
+        }
+        try evaluate("tests/search-evaluation.tsv", web: 40, ai: 40, maxFalsePositives: 3, maxMissed: 2)
+        try evaluate("tests/search-blind.tsv", web: 100, ai: 100, maxFalsePositives: 4, maxMissed: 9)
+        try evaluate("tests/search-holdout.tsv", web: 136, ai: 150, maxFalsePositives: 4, maxMissed: 10)
         print("✓ Search routing and omnibox exclusions")
     }
 }

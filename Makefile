@@ -6,20 +6,19 @@ FRAMEWORKS := -framework AppKit -framework QuartzCore -framework Security
 # Where releases come from: the GitHub repo this was cloned from.
 REPO := $(shell git remote get-url origin 2>/dev/null | sed -nE 's,.*github\.com[:/]([^/]+/[^/]+)$$,\1,p' | sed 's/\.git$$//')
 HEADERS := $(shell find src -name '*.h')
-SWIFT := $(shell find src/dylib -name '*.swift')
+SWIFT := $(shell find src/dylib -name '*.swift') build/IntentWeights.swift
 # Inspect.m drives Radian for scripts/inspect, Background.m keeps it out of the way, and Preferences.m keeps your
 # preferences as they are. Only the test copy gets them.
 DYLIB := $(shell find src/dylib -name '*.m' ! -name Inspect.m ! -name Background.m ! -name Preferences.m)
 OBJS := $(DYLIB:src/dylib/%.m=build/obj/%.o) build/swift.o
 # Scripts for web pages go into the binaries as they are.
 PAGE := src/dylib/Patches/Passkeys/page.js
-ROUTER := src/dylib/Patches/SearchRouter/submit.js
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
-LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(call embed,__router_js,$(ROUTER))
+LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE))
 
 all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(ROUTER)
+build/RadianTweaks.dylib: $(OBJS) $(PAGE)
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -57,16 +56,15 @@ $(BUN):
 # Everything that runs without Radian.
 check: check-search-router check-patches check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
 
-check-search-router: build/search-router-test build/search-navigation-test
-	@$<
-	@build/search-navigation-test
-	@node tests/search-router.cjs
-
-build/search-navigation-test: tests/search-navigation.m src/dylib/StdPatch/Web.m $(HEADERS)
+build/IntentWeights.swift: scripts/search-intent.tsv scripts/train-search.swift src/dylib/Patches/SearchRouter/Intent.swift
 	@mkdir -p build
-	clang $(CFLAGS) -framework AppKit -o $@ $(filter %.m,$^)
+	swiftc -D TRAINING -parse-as-library -o build/train-search $(filter %.swift,$^)
+	build/train-search $< > $@.tmp && mv $@.tmp $@
 
-build/search-router-test: tests/search-router.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
+check-search-router: build/search-router-test
+	@$<
+
+build/search-router-test: tests/search-router.swift build/IntentWeights.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
 	@mkdir -p build
 	swiftc -target $(TARGET) -parse-as-library -o $@ $^
 
@@ -93,7 +91,7 @@ test: all build/Inspect.dylib
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(ROUTER)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE)
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton

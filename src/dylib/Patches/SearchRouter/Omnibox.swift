@@ -36,17 +36,12 @@ import AppKit
         return text
     }
 
-    @objc static func home(_ defaults: UserDefaults) -> String { SearchProvider.selected(in: defaults).home }
-
-    @objc static func replacement(_ query: String, shift: Bool, option: Bool, defaults: UserDefaults,
-                                  route: (String, String) -> String) -> String? {
-        let legacy = SearchRoute.usesLocalRouter(UserDefaults.standard.data(forKey: "searchPreferences"))
-        switch SearchRoute.decide(query, shift: shift, option: option, legacy: legacy) {
+    @objc static func replacement(_ query: String, shift: Bool, option: Bool, automatic: Bool,
+                                  defaults: UserDefaults) -> String? {
+        switch SearchRoute.decide(query, shift: shift, option: option, automatic: automatic) {
         case .unchanged: return nil
-        case .normal(let text): return legacy ? SearchRoute.google(text) : text
-        case .ai(let text):
-            let provider = SearchProvider.selected(in: defaults)
-            return provider == .perplexity ? SearchRoute.perplexity(text) : route(provider.home, text)
+        case .normal(let text): return text
+        case .ai(let text): return SearchProvider.selected(in: defaults).address(text)
         }
     }
 }
