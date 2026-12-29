@@ -15,10 +15,6 @@ import AppKit
         return fields
     }
 
-    @objc static func canPrepare(_ coordinator: NSObject) -> Bool {
-        searchFields(coordinator) != nil
-    }
-
     // Radian can highlight row zero without an explicit selection. Its model
     // retains the typed prefix even when the editor shows a completed address.
     @objc static func query(_ coordinator: NSObject, editorText: String) -> String? {

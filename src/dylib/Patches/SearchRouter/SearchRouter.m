@@ -32,7 +32,7 @@ static void Navigated(RTWebPage *page, NSString *url) {
     [page run:[NSString stringWithFormat:@"(%@)(...%@)", sSubmit, json] then:nil];
 }
 
-// A preloaded page can commit before Radian attaches its navigation observer.
+// Radian can commit the navigated tab before its navigation observer fires.
 static void CheckDestination(NSString *url, int delay) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (!sPending[url]) return;
