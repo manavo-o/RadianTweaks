@@ -24,7 +24,7 @@ To remove everything, choose **Remove RadianTweaks** at the bottom of the Tweaks
 
 ## Search Router
 
-Search Router starts off. Turn it on in **Settings → Tweaks → Search Router** to send a query to AI with `!ai` or **Option-Return**. Choose a provider from the **AI Search** dropdown: **ChatGPT** (default), **Claude** (may only prefill), **Google AI Mode**, or **Perplexity**.
+Search Router starts off. Turn it on in **Settings → Tweaks → Search Router** to send a query to AI with `!ai` or **Option-Return**. Choose a provider from the **AI Search** dropdown: **ChatGPT** (default), **Claude**, **Google AI Mode**, or **Perplexity**.
 
 The separate **Route Questions Automatically** toggle starts off. When enabled, a small English classifier runs locally on your Mac and can misclassify queries. Use **Shift-Return** or `!g` to bypass it and search normally.
 
