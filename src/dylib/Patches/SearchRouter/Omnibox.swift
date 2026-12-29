@@ -37,11 +37,11 @@ import AppKit
     }
 
     @objc static func replacement(_ query: String, shift: Bool, option: Bool, automatic: Bool,
-                                  defaults: UserDefaults, chatGPTRequest: (String) -> String) -> String? {
+                                  defaults: UserDefaults, route: (String, String) -> String) -> String? {
         switch SearchRoute.decide(query, shift: shift, option: option, automatic: automatic) {
         case .unchanged: return nil
         case .normal(let text): return text
-        case .ai(let text): return SearchProvider.selected(in: defaults).address(text, chatGPTRequest: chatGPTRequest)
+        case .ai(let text): return SearchProvider.selected(in: defaults).address(text, route: route)
         }
     }
 }

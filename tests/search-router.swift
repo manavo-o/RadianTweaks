@@ -23,33 +23,39 @@ private class Coordinator: NSObject { var parent = Field() }
         defer { settingsStore.removePersistentDomain(forName: suite) }
         precondition(SearchProvider.selected(in: settingsStore) == .chatGPT)
         let encoded = "a%2Bb%20%26%20%23%F0%9F%A6%80"
-        var prompts = [String]()
-        func request(_ prompt: String) -> String {
-            prompts.append(prompt)
-            return "https://chatgpt.com/?rt=test"
+        var requests = [(String, String)]()
+        func request(_ home: String, _ prompt: String) -> String {
+            requests.append((home, prompt))
+            return "\(home)?rt=test"
         }
         let targets: [SearchProvider: String] = [
             .chatGPT: "https://chatgpt.com/?rt=test",
-            .google: "https://www.google.com/search?udm=50&q=\(encoded)",
-            .claude: "https://claude.ai/new?q=\(encoded)",
+            .gemini: "https://gemini.google.com/app?rt=test",
+            .claude: "https://claude.ai/new?rt=test",
             .perplexity: "https://www.perplexity.ai/search?q=\(encoded)",
         ]
         for provider in SearchProvider.allCases {
             settingsStore.set(provider.rawValue, forKey: "searchProvider")
-            let target = Omnibox.replacement("!ai a+b & #🦀", shift: false, option: false, automatic: false, defaults: settingsStore, chatGPTRequest: request)
+            let target = Omnibox.replacement("!ai a+b & #🦀", shift: false, option: false, automatic: false, defaults: settingsStore, route: request)
             precondition(target == targets[provider])
-            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: false, defaults: settingsStore, chatGPTRequest: request) == nil)
-            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: true, defaults: settingsStore, chatGPTRequest: request) == (provider == .chatGPT ? targets[provider] : provider.address("why?", chatGPTRequest: request)))
+            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: false, defaults: settingsStore, route: request) == nil)
+            precondition(Omnibox.replacement("why?", shift: false, option: false, automatic: true, defaults: settingsStore, route: request) == (provider == .perplexity ? provider.address("why?", route: request) : targets[provider]))
         }
         settingsStore.set(SearchProvider.chatGPT.rawValue, forKey: "searchProvider")
         for automatic in [false, true] {
             let manual = Omnibox.replacement("docs", shift: false, option: true, automatic: automatic,
-                                             defaults: settingsStore, chatGPTRequest: request)
+                                             defaults: settingsStore, route: request)
             precondition(manual == targets[.chatGPT])
         }
         precondition(Omnibox.replacement("why?", shift: true, option: false, automatic: true,
-                                          defaults: settingsStore, chatGPTRequest: request) == "why?")
-        precondition(prompts == ["a+b & #🦀", "why?", "docs", "docs"])
+                                          defaults: settingsStore, route: request) == "why?")
+        precondition(requests.map(\.0) == [
+            "https://chatgpt.com/", "https://chatgpt.com/",
+            "https://gemini.google.com/app", "https://gemini.google.com/app",
+            "https://claude.ai/new", "https://claude.ai/new",
+            "https://chatgpt.com/", "https://chatgpt.com/",
+        ])
+        precondition(requests.map(\.1) == ["a+b & #🦀", "why?", "a+b & #🦀", "why?", "a+b & #🦀", "why?", "docs", "docs"])
         let coordinator = Coordinator(), model = Model()
         precondition(Omnibox.query(coordinator, editorText: "why?") == nil)
         coordinator.parent.autocomplete = model

@@ -46,9 +46,9 @@ static void CheckDestination(NSString *url, int delay) {
     });
 }
 
-static NSString *ChatGPTRequest(NSString *prompt) {
+static NSString *RouteRequest(NSString *home, NSString *prompt) {
     if (!sSubmit || !RTWatchNavigation(^(RTWebPage *page, NSString *url) { Navigated(page, url); })) return @"";
-    NSString *url = [@"https://chatgpt.com/?rt=" stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSString *url = [home stringByAppendingFormat:@"?rt=%@", NSUUID.UUID.UUIDString];
     sPending[url] = prompt;
     CheckDestination(url, 150);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -88,7 +88,7 @@ static BOOL Command(id self, SEL cmd, NSControl *field, NSTextView *editor, SEL 
 
     NSString *replacement = [RTOmnibox replacement:query shift:(flags & NSEventModifierFlagShift) != 0
         option:(flags & NSEventModifierFlagOption) != 0 automatic:AutomaticRouting.on defaults:RTDefaults()
-        chatGPTRequest:^NSString *(NSString *text) { return ChatGPTRequest(text); }];
+        route:^NSString *(NSString *home, NSString *text) { return RouteRequest(home, text); }];
     if (!replacement) return sCommand(self, cmd, field, editor, action);
     if (![replacement isEqualToString:query]) {
         // Let the normal edit and submit paths update selection, tab and history together.

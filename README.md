@@ -42,11 +42,11 @@ To choose your own words, open **Search → Website Search** with a browser wind
 
 ## Search Router
 
-Search Router starts off. Turn it on in **Tweaks → Search** to send a query to AI with `!ai` or **Option-Return**. Choose a provider from the **AI Search** dropdown: **ChatGPT** (default), **Claude**, **Google AI Mode**, or **Perplexity**.
+Search Router starts off. Turn it on in **Tweaks → Search** to send a query to AI with `!ai` or **Option-Return**. Choose a provider from the **AI Search** dropdown: **ChatGPT** (default), **Gemini**, **Claude**, or **Perplexity**.
 
 The separate **Route Questions Automatically** toggle starts off. When enabled, a small English classifier runs locally on your Mac and can misclassify queries. Use **Shift-Return** or `!g` to bypass it and search normally.
 
-ChatGPT opens its regular homepage with a one-time ID that the script strips from the address bar. It switches ChatGPT to Instant when available, selects Web search, clears a restored draft (with a **Copy previous draft** button), and sends only when the account and composer stay unchanged with no attachments. Other providers receive queries via URL, which may appear in history. Private windows are excluded.
+ChatGPT, Gemini, and Claude open their regular homepage with a one-time ID that the script strips from the address bar, select web search (and Instant on ChatGPT when available), clear a restored draft (with a **Copy previous draft** button), and send only when the account and composer stay unchanged with no attachments. Perplexity receives queries via URL, which may appear in history. Private windows are excluded.
 
 ## Passkeys
 
