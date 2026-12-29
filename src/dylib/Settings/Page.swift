@@ -13,8 +13,8 @@ struct Row {
         case button(String, action: () -> Void)
         case callToAction(orButton: String, action: () -> Void)
         case value(String)
-        case link([String])
-        case credit(String, image: String, url: String)
+        case link([String], detail: String? = nil)
+        case credit(String, image: NSImage?, isPerson: Bool, url: String)
         case none
     }
     var id: String, title: String, info: String? = nil, isEnabled = true, icon: String? = nil, symbol: String? = nil  // one of Radian's own icons
@@ -150,6 +150,8 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
         let canRepeat = resultType == unsafeBitCast(Void.self as Any.Type, to: UnsafeRawPointer.self)  // nothing to clean up in between
         if canRepeat { Search.show(open, in: shown, sidebar: all, of: controller, again: again) }
 
+        AliasEditor.update(shown, in: controller)
+
         let list = all.elements
         guard let items = list.last?["items"], let template = items.elements.last else { return }
         let item = Value(copying: template), id = item["page"]!
@@ -160,8 +162,13 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
         all.set(elements: list)
 
         guard open.first == path, let first = shown.elements.first, let page = page(like: first) else { return }
-        shown.set(elements: [page])
-        stack(of: controller).set(elements: [id])
+        if let destination = open.last, let details = categoryPage(destination, like: first) {
+            shown.set(elements: [page, details])
+            stack(of: controller).set(elements: [id, details["id"]!])
+        } else {
+            shown.set(elements: [page])
+            stack(of: controller).set(elements: [id])
+        }
     }
 
     /// The Tweaks page.
@@ -189,13 +196,14 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
         return value
     }
 
-    static func page(like template: Value, path: [String], title: String, icon: String?, cards: [Card] = []) -> Value? {
+    static func page(like template: Value, path: [String], title: String, icon: String?, symbol: String? = nil, cards: [Card] = []) -> Value? {
         guard let section = template["sections"]!.elements.first(where: { !$0["rows"]!.elements.isEmpty }) else { return nil }
         let row = section["rows"]!.elements[0], page = blank(template)
         page["id"]!["path"]!.set(path)
         page["title"]!.set(title)
         page["isLoading"]!.set(false)
         setIcon(icon, of: page)
+        if let symbol { setSymbol(symbol, of: page) }
         page["sections"]!.set(elements: cards.map { card in
             let value = blank(section)
             value["id"]!.set(card.id)
@@ -223,9 +231,9 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
             if hasCallToAction { control.set(case: "callToAction", CallToActionValue(destructive: true, action: action)) }
             else { control.set(case: "button", ButtonValue(title: title, destructive: true, action: action)) }
         case .value(let text): control.set(case: "value", text)
-        case .link(let page): control.set(case: "link", LinkValue(page: page))
-        case .credit(let text, let image, let url):
-            value["icon"]!.set(case: "portrait", PortraitValue(image: Icons.portrait(image), name: row.title, isPerson: false))
+        case .link(let page, let detail): control.set(case: "link", LinkValue(page: page, detail: detail))
+        case .credit(let text, let image, let isPerson, let url):
+            value["icon"]!.set(case: "portrait", PortraitValue(image: image, name: row.title, isPerson: isPerson))
             control.set(case: "credit", CreditValue(description: text) { NSApp.delegate?.application?(NSApp, open: [URL(string: url)!]) })
         case .none: control.set(case: "none")
         }
@@ -246,13 +254,80 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
         alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { RTRemoveTweaks() } }
     }
 
-    /// Settings.m finds the row by this.
-    @objc static let creditTitle = "DiaTweaks"
+    /// Settings.m finds the rows by these.
+    @objc static let creditTitles = Set(thanks.rows.map(\.title))
+
+    private static let contributors = Contributor.all.map {
+        Row(id: $0.name, title: $0.name, control: .credit($0.work, image: $0.image, isPerson: true, url: "https://github.com/" + $0.name))
+    }
 
     private static let thanks = Card(id: "thanks", header: "Special Thanks", rows: [
+        // Radian has the picture for About.
+        Row(id: "oleksii", title: "Oleksii", control: .credit("For making Radian and supporting me.", image: NSImage(named: "Credits/Oleksii"), isPerson: true, url: "https://x.com/oleksiibe")),
         // Radian has Dia's logo for importing from it.
-        Row(id: "diaTweaks", title: creditTitle, control: .credit("JaceThings’ tweaks for Dia inspired these.", image: "Onboarding/Dia", url: "https://github.com/JaceThings/DiaTweaks")),
-    ])
+        Row(id: "diaTweaks", title: "DiaTweaks", control: .credit("JaceThings’ tweaks for Dia inspired these.", image: Icons.portrait("Onboarding/Dia"), isPerson: false, url: "https://github.com/JaceThings/DiaTweaks")),
+    ] + contributors)
+
+    private static var patches: [OpaquePointer] {
+        UnsafeBufferPointer(start: RTPatches, count: RTPatchCount).compactMap { $0 }
+    }
+
+    private static var running: Bool { RTSafeMode == .off && !RTPaused() }
+
+    private static func setting(_ patch: OpaquePointer) -> Row {
+        Row(id: RTPatchKey(patch), title: RTPatchTitle(patch), info: RTPatchDetail(patch),
+            isEnabled: running && RTSwitchWorks(patch), icon: Icons.icon(of: patch),
+            control: RTPatchUnavailable(patch) ? .value("Needs an update") : .toggle(isOn: RTSavedOn(patch)) { RTSavePatch(patch, $0) })
+    }
+
+    // MARK: Categories
+
+    /// Each section of tweaks has a page of its own, opened from the Tweaks page.
+    private struct Category {
+        let name: String
+        var patches: [OpaquePointer]
+
+        var path: [String] { Page.path + [name] }
+
+        /// Radian's icon for the same topic. It has none for agents.
+        var symbol: String? { ["Sidebar": "windowSidebar", "Tabs & Gestures": "tabs", "Search": "search", "Websites": "websites"][name] }
+        var icon: String? { name == "Agents" ? Icons.agents : nil }
+
+        /// How many tweaks are on, or that one of those doesn't work with this Radian.
+        var summary: String? {
+            let on = patches.filter { RTPatchPartOf($0) == nil && RTSavedOn($0) && RTSwitchWorks($0) }
+            if on.contains(where: RTPatchUnavailable) { return "Needs an update" }
+            return Page.running && !on.isEmpty ? "\(on.count) On" : nil
+        }
+
+        /// A tweak with options gets a card with those below it, like QuickSwitch in Radian's Tabs.
+        var cards: [Card] {
+            var cards: [Card] = [], isOpen = false  // whether the last card takes more tweaks
+            for patch in patches {
+                let row = Page.setting(patch), hasOptions = patches.contains { RTPatchPartOf($0) == row.id }
+                if RTPatchPartOf(patch) != nil || isOpen && !hasOptions, !cards.isEmpty { cards[cards.count - 1].rows.append(row) }
+                else { cards.append(Card(id: row.id, rows: [row])); isOpen = !hasOptions }
+                if row.id == "searchRouter" {
+                    cards[cards.count - 1].rows.append(Row(id: "searchProvider", title: "AI Search", isEnabled: Page.running && RTSavedOn(patch) && !RTPatchUnavailable(patch), control: .provider))
+                }
+            }
+            return cards
+        }
+    }
+
+    /// In the order of their first tweaks.
+    private static var categories: [Category] {
+        patches.reduce(into: []) { all, patch in
+            let name = RTPatchSection(patch)!
+            if let index = all.firstIndex(where: { $0.name == name }) { all[index].patches.append(patch) } else { all.append(Category(name: name, patches: [patch])) }
+        }
+    }
+
+    /// The page of a category, if that's what is there.
+    static func categoryPage(_ destination: [String], like template: Value) -> Value? {
+        guard let category = categories.first(where: { $0.path == destination }) else { return nil }
+        return page(like: template, path: destination, title: category.name, icon: category.icon, symbol: category.symbol, cards: category.cards)
+    }
 
     // Use Radian’s own SettingsControl.choice, including its keyboard and accessibility behavior.
     private static func setProvider(_ control: Value) {
@@ -279,18 +354,20 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
     }
 
     private static var tweaks: [Card] {
-        let safe = RTSafeMode != .off, running = !safe && !RTPaused()
-        var cards = [safe
+        var cards = [RTSafeMode != .off
             ? Card(id: "safe", rows: [Row(id: "safe", title: "Safe Mode", control: .button("Turn Off") { RTLeaveSafeMode() })],
                    footer: "Tweaks are off because Radian crashed twice.")
             : Card(id: "main", rows: [Row(id: "main", title: "Enable Tweaks", control: .toggle(isOn: !RTPaused()) { RTSetPaused(!$0) })])]
-        for patch in UnsafeBufferPointer(start: RTPatches, count: RTPatchCount).compactMap({ $0 }) {
-            let section = RTPatchSection(patch)!
-            let row = Row(id: RTPatchKey(patch), title: RTPatchTitle(patch), info: RTPatchDetail(patch), isEnabled: running && RTSwitchWorks(patch), icon: Icons.icon(of: patch),
-                          control: RTPatchUnavailable(patch) ? .value("Needs an update") : .toggle(isOn: RTSavedOn(patch)) { RTSavePatch(patch, $0) })
-            if cards.last?.header == section { cards[cards.count - 1].rows.append(row) } else { cards.append(Card(id: section, header: section, rows: [row])) }
-            if row.id == "searchRouter" {
-                cards[cards.count - 1].rows.append(Row(id: "searchProvider", title: "AI Search", isEnabled: running && RTSavedOn(patch) && !RTPatchUnavailable(patch), control: .provider))
+        if Search.isSupported {
+            cards.append(Card(id: "categories", rows: categories.map {
+                Row(id: $0.name, title: $0.name, icon: $0.icon, symbol: $0.symbol, control: .link($0.path, detail: $0.summary))
+            }))
+        } else {
+            // This Radian has no rows that open pages, so everything is on this one.
+            for category in categories {
+                var own = category.cards
+                own[0].header = category.name
+                cards += own
             }
         }
         guard !RTRadianUpdatesItself() else {

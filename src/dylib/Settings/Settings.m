@@ -108,7 +108,7 @@ static IMP sLayoutCredit;
 static void LayoutCredit(NSView *self, SEL _cmd) {
     ((void (*)(id, SEL))sLayoutCredit)(self, _cmd);
     NSTextField *title = RTObject(self, "title");
-    if (![title isKindOfClass:NSTextField.class] || ![title.stringValue isEqual:RTPage.creditTitle]) return;
+    if (![title isKindOfClass:NSTextField.class] || ![RTPage.creditTitles containsObject:title.stringValue]) return;
     for (NSView *view in @[ RTObject(self, "icon") ?: NSNull.null, RTObject(self, "arrow") ?: NSNull.null ]) {
         if (![view isKindOfClass:NSView.class]) continue;
         [view setFrameOrigin:NSMakePoint(NSMinX(view.frame), round((NSHeight(self.bounds) - NSHeight(view.frame)) / 2))];
