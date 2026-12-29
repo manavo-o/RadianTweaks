@@ -8,7 +8,7 @@ rm -f build/radian
 make -s -j4
 cargo build --release --quiet --manifest-path cli/Cargo.toml
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-cp LICENSE build/RadianTweaks.dylib build/patches.json build/radianpatch build/safari-passkey build/radian build/radian-libc.so cli/target/release/radiantweaks "$stage"
+cp LICENSE build/RadianTweaks.dylib build/patches.json build/radianpatch build/safari-passkey build/apple-passwords build/radian build/radian-libc.so cli/target/release/radiantweaks "$stage"
 cp radian-cli/LICENSE "$stage/LICENSE-radian"
 cp radian-cli/vendor/axe-core-LICENSE "$stage/LICENSE-axe-core"
 rm -f build/RadianTweaks.zip

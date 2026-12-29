@@ -51,6 +51,14 @@ It needs two things turned on, and tells you if one is missing:
 
 Suggesting passkeys while you type in a field, and passkeys in a frame inside another site, don't work. If you have an extension that does the same thing, turn it off.
 
+## Passwords
+
+Apple only lets browsers it has approved talk to its Passwords helper, and Radian isn't one yet. With **Passwords** on, RadianTweaks runs a headless copy of Google Chrome in the background with an extension under Apple's extension ID (`pejdijmoenmkgeppbflobdenhhabjlaj`), and bridges saved logins, verification codes, and password saves back to Radian over anonymous pipes.
+
+It needs [Google Chrome](https://www.google.com/chrome/) installed, and uses its own separate profile in RadianTweaks' folder so your own Chrome data isn't touched. The autofill popover is drawn as a native AppKit panel outside the webpage.
+
+When you focus a login or verification code field and choose **Unlock Apple Passwords…**, macOS shows a 6-digit pairing code once per session. Enter it in Radian to unlock autofill for that session.
+
 ## Screen Time
 
 With **Screen Time** on, the sites you visit count in **System Settings > Screen Time**, like Safari's do. A site you set a limit for there is covered when its time is up, and its sound stops. A site you block there is covered right away.

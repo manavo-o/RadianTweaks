@@ -12,14 +12,17 @@ SWIFT := $(shell find src/dylib -name '*.swift')
 DYLIB := $(shell find src/dylib -name '*.m' ! -name Inspect.m ! -name Background.m ! -name Preferences.m)
 OBJS := $(DYLIB:src/dylib/%.m=build/obj/%.o) build/swift.o
 # Scripts for web pages go into the binaries as they are.
-PAGE := src/dylib/Patches/Passkeys/page.js
+PASSKEYS_PAGE := src/dylib/Patches/Passkeys/page.js
+PASSWORDS_PAGE := src/dylib/Patches/Passwords/page.js
+PAGES := $(PASSKEYS_PAGE) $(PASSWORDS_PAGE)
 FACES := $(wildcard src/dylib/Settings/Contributors/*.jpg)
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
-LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face)))
+LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib \
+	$(call embed,__passkeys_js,$(PASSKEYS_PAGE)) $(call embed,__passwords_js,$(PASSWORDS_PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face)))
 
-all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
+all: build/radian build/radianpatch build/safari-passkey build/apple-passwords build/RadianTweaks.dylib build/patches.json
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(FACES)
+build/RadianTweaks.dylib: $(OBJS) $(PAGES) $(FACES)
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -46,6 +49,16 @@ build/safari-passkey: $(wildcard src/passkey/*) Makefile
 	swiftc -target $(TARGET) -swift-version 5 -O $(call embed,__safari_js,src/passkey/safari.js) -o $@ src/passkey/main.swift
 	codesign --force --sign - --identifier com.radiantweaks.safari-passkey --options runtime --entitlements src/passkey/entitlements.plist $@
 
+# Launches headless Google Chrome under Apple's extension ID and relays native messaging to Radian.
+build/apple-passwords: $(wildcard src/passwords/* src/passwords/extension/*) Makefile
+	@mkdir -p build
+	swiftc -target $(TARGET) -swift-version 5 -O \
+		$(call embed,__manifest_json,src/passwords/extension/manifest.json) \
+		$(call embed,__background_js,src/passwords/extension/background.js) \
+		$(call embed,__apple_js,src/passwords/extension/apple.js) \
+		-o $@ src/passwords/main.swift
+	codesign --force --sign - --identifier com.radiantweaks.apple-passwords --options runtime $@
+
 # The radian command, with the version of RadianTweaks.
 BUN := build/bun/bun-1.4.5
 build/radian: $(shell find radian-cli -type f ! -name '*.md') | $(BUN)
@@ -55,10 +68,13 @@ $(BUN):
 	scripts/get-bun
 
 # Everything that runs without Radian.
-check: check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
+check: check-patches check-passwords check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
 
 check-patches: build/patches.json
 	@scripts/check-patches
+
+check-passwords: build/apple-passwords $(BUN)
+	@tests/passwords-check.sh
 
 check-liquid-swipe: build/liquid-swipe
 	@$<
@@ -91,10 +107,11 @@ test: all build/Inspect.dylib
 	./test.sh
 	tests/command-line.sh
 	tests/passkeys.sh
+	tests/passwords.sh
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(FACES)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGES) $(FACES)
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton
@@ -104,4 +121,4 @@ patch:
 clean:
 	rm -rf build cli/target
 
-.PHONY: all test patch check check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean
+.PHONY: all test patch check check-patches check-passwords check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean
