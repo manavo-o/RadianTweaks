@@ -65,7 +65,7 @@ build/IntentWeights.swift: scripts/search-intent.tsv scripts/train-search.swift 
 
 check-search-router: build/search-router-test $(BUN)
 	@$<
-	@$(BUN) tests/search-submit.js
+	@$(BUN) tests/search-router.cjs
 
 build/search-router-test: tests/search-router.swift build/IntentWeights.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
 	@mkdir -p build

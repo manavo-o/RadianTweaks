@@ -46,7 +46,7 @@ Search Router starts off. Turn it on in **Tweaks → Search** to send a query to
 
 The separate **Route Questions Automatically** toggle starts off. When enabled, a small English classifier runs locally on your Mac and can misclassify queries. Use **Shift-Return** or `!g` to bypass it and search normally.
 
-ChatGPT opens its regular homepage with a one-time ID. The tweak selects Web search in an empty composer and sends only if Web search is active and the text still matches your query. An existing draft, attachment, or edit stops submission. Other providers receive queries via URL, which may appear in history. Private windows are excluded.
+ChatGPT opens its regular homepage with a one-time ID that the script strips from the address bar. It switches ChatGPT to Instant when available, selects Web search, clears a restored draft (with a **Copy previous draft** button), and sends only when the account and composer stay unchanged with no attachments. Other providers receive queries via URL, which may appear in history. Private windows are excluded.
 
 ## Passkeys
 
