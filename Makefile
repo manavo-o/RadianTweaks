@@ -13,13 +13,14 @@ DYLIB := $(shell find src/dylib -name '*.m' ! -name Inspect.m ! -name Background
 OBJS := $(DYLIB:src/dylib/%.m=build/obj/%.o) build/swift.o
 # Scripts for web pages go into the binaries as they are.
 PAGE := src/dylib/Patches/Passkeys/page.js
+SEARCH_PAGE := src/dylib/Patches/SearchRouter/submit.js
 FACES := $(wildcard src/dylib/Settings/Contributors/*.jpg)
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
-LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face)))
+LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(call embed,__search_js,$(SEARCH_PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face)))
 
 all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(FACES)
+build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(SEARCH_PAGE) $(FACES)
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -62,8 +63,9 @@ build/IntentWeights.swift: scripts/search-intent.tsv scripts/train-search.swift 
 	swiftc -D TRAINING -parse-as-library -o build/train-search $(filter %.swift,$^)
 	build/train-search $< > $@.tmp && mv $@.tmp $@
 
-check-search-router: build/search-router-test
+check-search-router: build/search-router-test $(BUN)
 	@$<
+	@$(BUN) tests/search-submit.js
 
 build/search-router-test: tests/search-router.swift build/IntentWeights.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
 	@mkdir -p build
@@ -106,7 +108,7 @@ test: all build/Inspect.dylib
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(FACES)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(SEARCH_PAGE) $(FACES)
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton

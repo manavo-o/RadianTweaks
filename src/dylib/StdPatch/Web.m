@@ -17,6 +17,7 @@
     RTCounted *registration;
     NSString *script;  // DevTools' name for ours
     RTWebPage *page;   // the one it's on now
+    NSString *pageURL; // main frame URL last seen for page
     int asked;         // the message that's waiting for the page's next one
 }
 @end
@@ -34,6 +35,7 @@ static NSMutableDictionary<NSNumber *, void (^)(NSDictionary *)> *sWaiting;
 static NSString *sSource, *sAsk;
 static void (^sReceived)(RTWebPage *, NSString *);
 static void (^sFailed)(void);
+static void (^sWatch)(RTWebPage *, NSString *);
 static IMP sDidCreate;
 static BOOL sOn, sBroken;
 
@@ -77,14 +79,15 @@ static void LosePage(RTTab *tab) {
     RTWebPage *page = tab->page;
     [sWaiting removeObjectForKey:@(tab->asked)];
     tab->page = nil;
-    if (page) sReceived(page, nil);
+    tab->pageURL = nil;
+    if (page && sReceived) sReceived(page, nil);
 }
 
 static void ShowsNewPage(RTTab *tab) {
     LosePage(tab);
     tab->page = [RTWebPage new];
     tab->page->tab = tab->number;
-    if (sOn) Ask(tab);
+    if (sOn && sSource) Ask(tab);
 }
 
 static void Event(RTObserver *observer, RTCounted *browser, const RTCEFString *name, const void *json, size_t length) {
@@ -93,7 +96,11 @@ static void Event(RTObserver *observer, RTCounted *browser, const RTCEFString *n
     if (name && name->length == kLength && !memcmp(name->text, kNavigated, kLength * sizeof(*kNavigated))) {
         RTTab *tab = sTabs[@(RTBrowserNumber(browser))];
         NSDictionary *frame = Parse(json, length)[@"frame"];
-        if (tab && frame && !frame[@"parentId"]) ShowsNewPage(tab);
+        if (tab && frame && !frame[@"parentId"]) {
+            ShowsNewPage(tab);
+            tab->pageURL = frame[@"url"];
+            if (sWatch && tab->pageURL) sWatch(tab->page, tab->pageURL);
+        }
     }
     RTRelease(browser);
 }
@@ -108,6 +115,7 @@ static void Closed(RTObserver *observer, RTCounted *browser) {
 static RTObserver sObserver = { .result = Result, .event = Event, .detached = Closed };
 
 static void Update(RTTab *tab) {
+    if (!sSource) return;
     if (sOn && !tab->script) {
         tab->script = @"";
         Send(tab->number, @"Page.addScriptToEvaluateOnNewDocument", @{ @"source" : sSource, @"runImmediately" : @YES }, ^(NSDictionary *result) {
@@ -128,7 +136,8 @@ static void FindTabs(void) {
     NSIndexSet *open = RTBrowsers();
     if (!open) {
         sBroken = YES;
-        return sFailed();
+        if (sFailed) sFailed();
+        return;
     }
     for (NSNumber *number in sTabs.allKeys) {
         if ([open containsIndex:number.intValue]) continue;
@@ -151,8 +160,10 @@ static void FindTabs(void) {
 
 static void DidCreate(id session, SEL selector) {
     // Before Radian's own, which can start loading the page.
-    FindTabs();
-    for (RTTab *tab in sTabs.allValues) Update(tab);
+    if (sWatch || sSource) {
+        FindTabs();
+        for (RTTab *tab in sTabs.allValues) Update(tab);
+    }
     ((void (*)(id, SEL))sDidCreate)(session, selector);
 }
 
@@ -189,9 +200,45 @@ static void DidCreate(id session, SEL selector) {
 
 BOOL RTHasWebPages(void) { return dlsym(RTLD_DEFAULT, "cef_browser_host_get_browser_by_identifier") && [RTClass("CEFSession") instancesRespondToSelector:@selector(sessionDidCreate)]; }
 
-void RTInstallPageScript(NSString *function, void (^received)(RTWebPage *, NSString *), void (^failed)(void)) {
+static void InstallObserver(void) {
+    if (sTabs) return;
     sTabs = [NSMutableDictionary dictionary];
     sWaiting = [NSMutableDictionary dictionary];
+    sDidCreate = RTHook("CEFSession", @selector(sessionDidCreate), (IMP)DidCreate);
+}
+
+BOOL RTWatchNavigation(void (^watch)(RTWebPage *, NSString *)) {
+    if (watch) {
+        InstallObserver();
+        FindTabs();
+        if (!sDidCreate || sBroken) return NO;
+    }
+    sWatch = [watch copy];
+    return YES;
+}
+
+void RTCheckNavigation(NSView *container, NSString *expectedURL) {
+    if (!sWatch || !container || !expectedURL.length) return;
+    int number = RTBrowserIn(container);
+    if (!number) return;
+    if (!sTabs[@(number)]) FindTabs();
+    RTTab *tab = sTabs[@(number)];
+    if (!tab) return;
+    RTWebPage *before = tab->page;
+    Send(number, @"Page.getFrameTree", @{}, ^(NSDictionary *result) {
+        if (!sWatch || sTabs[@(number)] != tab || tab->page != before) return;
+        NSString *url = result[@"frameTree"][@"frame"][@"url"];
+        if (![expectedURL isEqual:url]) return;
+        if (!before || ![expectedURL isEqual:tab->pageURL]) {
+            ShowsNewPage(tab);
+            tab->pageURL = url;
+        }
+        sWatch(tab->page, url);
+    });
+}
+
+void RTInstallPageScript(NSString *function, void (^received)(RTWebPage *, NSString *), void (^failed)(void)) {
+    InstallObserver();
     // Ask fires an event only the script knows the name of, with a function that takes one message.
     NSString *event = NSUUID.UUID.UUIDString;
     sAsk = [NSString stringWithFormat:@"new Promise(take => dispatchEvent(new CustomEvent('%@', { detail: take })))", event];
@@ -204,7 +251,7 @@ void RTInstallPageScript(NSString *function, void (^received)(RTWebPage *, NSStr
          "})()", event, function];
     sReceived = received;
     sFailed = failed;
-    sDidCreate = RTHook("CEFSession", @selector(sessionDidCreate), (IMP)DidCreate);
+    if (sBroken && sFailed) sFailed();
 }
 
 void RTSetPageScriptOn(BOOL on) {
