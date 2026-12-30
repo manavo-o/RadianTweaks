@@ -254,7 +254,7 @@ private struct LinkValue { var page: [String]; var detail: String? = nil }
     @objc static let creditTitles = Set(thanks.rows.map(\.title))
 
     private static let contributors = Contributor.all.map {
-        Row(id: $0.name, title: $0.name, control: .credit($0.work, image: $0.image, isPerson: true, url: "https://github.com/" + $0.name))
+        Row(id: $0.name, title: $0.name, control: .credit($0.work, image: $0.image, isPerson: true, url: "https://github.com/" + ($0.login ?? $0.name)))
     }
 
     private static let thanks = Card(id: "thanks", header: "Special Thanks", rows: [
