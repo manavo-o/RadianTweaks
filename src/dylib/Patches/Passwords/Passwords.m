@@ -1,5 +1,6 @@
 #import "StdPatch/Web.h"
 #import "StdPatch/CEF.h"
+#import "RadianTweaks-Swift.h"
 #import <dlfcn.h>
 #import <mach-o/getsect.h>
 #import <sys/stat.h>
@@ -1509,6 +1510,13 @@ static void ActivateItemAtIndex(NSInteger index) {
     }
 }
 
+/// Also YES if its window is gone, because then nobody knows.
+static BOOL IsPrivate(RTWebPage *page) {
+    NSWindow *window = RTBrowserView(page.tabID).window;
+    for (RTBrowserWindow *each in RTBrowserWindow.all) if (each.window == window) return each.isPrivate;
+    return YES;
+}
+
 static BOOL ParseGeometry(NSDictionary *msg, NSRect *outRect, NSSize *outViewport) {
     NSDictionary *r = [msg[@"rect"] isKindOfClass:NSDictionary.class] ? msg[@"rect"] : nil;
     NSDictionary *v = [msg[@"viewport"] isKindOfClass:NSDictionary.class] ? msg[@"viewport"] : nil;
@@ -1619,7 +1627,7 @@ static void Received(RTWebPage *page, NSString *text) {
     }
 
     if ([kind isEqual:@"save"]) {
-        if (!sBridgeReady || ![sState isEqual:@"unlocked"]) return;
+        if (!sBridgeReady || ![sState isEqual:@"unlocked"] || IsPrivate(page)) return;
         NSString *username = [msg[@"username"] isKindOfClass:NSString.class] ? msg[@"username"] : @"";
         NSString *password = [msg[@"password"] isKindOfClass:NSString.class] ? msg[@"password"] : nil;
         if (!IsValidFieldString(username, kMaxUsernameLength, YES) || !IsValidFieldString(password, kMaxPasswordLength, NO)) return;
