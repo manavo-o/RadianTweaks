@@ -63,7 +63,7 @@ $(BUN):
 	scripts/get-bun
 
 # Everything that runs without Radian.
-check: check-search-router check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
+check: check-search-router check-ask-page check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
 
 build/IntentWeights.swift: scripts/search-intent.tsv scripts/train-search.swift src/dylib/Patches/SearchRouter/Intent.swift
 	@mkdir -p build
@@ -77,6 +77,19 @@ check-search-router: build/search-router-test $(BUN)
 build/search-router-test: tests/search-router.swift build/IntentWeights.swift $(wildcard src/dylib/Patches/SearchRouter/*.swift)
 	@mkdir -p build
 	swiftc -target $(TARGET) -parse-as-library -o $@ $^
+
+check-ask-page: build/find-bar-test build/page-answer-test
+	@build/find-bar-test
+	@build/page-answer-test
+
+build/page-answer-test: tests/page-answer.swift src/dylib/Patches/AskPage/PageAnswer.swift
+	@mkdir -p build
+	swiftc -target $(TARGET) -parse-as-library -o $@ $^
+
+build/find-bar-test: tests/find-bar.swift tests/find-page.m src/dylib/StdPatch/Tabs.swift src/dylib/StdPatch/Motion.swift $(wildcard src/dylib/Patches/AskPage/*.swift) src/dylib/Patches/AskPage/AskPage.h
+	@mkdir -p build
+	clang $(CFLAGS) -c tests/find-page.m -o build/find-page.o
+	swiftc -target $(TARGET) -parse-as-library -import-objc-header $(filter %.h,$^) -o $@ $(filter %.swift,$^) build/find-page.o
 
 check-patches: build/patches.json
 	@scripts/check-patches
@@ -125,4 +138,4 @@ patch:
 clean:
 	rm -rf build cli/target
 
-.PHONY: all test patch check check-search-router check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean
+.PHONY: all test patch check check-search-router check-ask-page check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian clean
