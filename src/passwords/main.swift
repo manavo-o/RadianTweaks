@@ -240,7 +240,12 @@ func launchChrome(executable: String, profileDir: String) throws -> (pid: pid_t,
 
     var attr: posix_spawnattr_t?
     posix_spawnattr_init(&attr)
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+    // This ignores some signals, which Chrome would inherit.
+    var signals = sigset_t()
+    sigemptyset(&signals)
+    for number in [SIGTERM, SIGINT, SIGPIPE] { sigaddset(&signals, number) }
+    posix_spawnattr_setsigdefault(&attr, &signals)
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF))
 
     let argvStrings = [
         executable,
@@ -667,8 +672,45 @@ func runSupervisor(stateDir: String) -> Never {
         exit(1)
     }
 
+    // Chrome can take seconds to notice that this is gone, so this never exits without stopping it, not even while it starts.
+    // The lock is held until it has started or stopped.
+    let shutdownLock = NSLock()
+    var shuttingDown = false
+    var running: (pid: pid_t, cdp: CDPPipe)?
+
+    func stopChrome() {
+        shutdownLock.lock()
+        defer { shutdownLock.unlock() }
+        if shuttingDown { return }
+        shuttingDown = true
+        guard let (pid, cdp) = running else { return }
+        cdp.closePipes()
+        kill(pid, SIGTERM)
+        for _ in 0..<20 {
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid { break }
+            if kill(pid, 0) != 0 && errno == ESRCH { break }
+            usleep(50_000)
+        }
+        kill(pid, SIGKILL)
+        var status: Int32 = 0
+        _ = waitpid(pid, &status, 0)
+        try? fm.removeItem(atPath: pidFile)
+    }
+
+    signal(SIGTERM, SIG_IGN)
+    signal(SIGINT, SIG_IGN)
+    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    termSource.setEventHandler { stopChrome(); exit(0) }
+    termSource.resume()
+    let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+    intSource.setEventHandler { stopChrome(); exit(0) }
+    intSource.resume()
+
     stopStaleChrome(pidFile: pidFile, userDataDir: profileDir, chromeExe: chromeExe)
 
+    shutdownLock.lock()
+    if shuttingDown { exit(0) }
     let chrome: (pid: pid_t, writePipe: Int32, readPipe: Int32)
     do {
         chrome = try launchChrome(executable: chromeExe, profileDir: profileDir)
@@ -680,29 +722,8 @@ func runSupervisor(stateDir: String) -> Never {
 
     let cdp = CDPPipe(writePipe: chrome.writePipe, readPipe: chrome.readPipe)
     cdp.start()
-
-    let shutdownLock = NSLock()
-    var shuttingDown = false
-
-    func stopChrome() {
-        shutdownLock.lock()
-        let already = shuttingDown
-        shuttingDown = true
-        shutdownLock.unlock()
-        if already { return }
-        cdp.closePipes()
-        kill(chrome.pid, SIGTERM)
-        for _ in 0..<20 {
-            var status: Int32 = 0
-            if waitpid(chrome.pid, &status, WNOHANG) == chrome.pid { break }
-            if kill(chrome.pid, 0) != 0 && errno == ESRCH { break }
-            usleep(50_000)
-        }
-        kill(chrome.pid, SIGKILL)
-        var status: Int32 = 0
-        _ = waitpid(chrome.pid, &status, 0)
-        try? fm.removeItem(atPath: pidFile)
-    }
+    running = (chrome.pid, cdp)
+    shutdownLock.unlock()
 
     let loadReply = cdp.sendSync(method: "Extensions.loadUnpacked", params: ["path": extDir], timeout: 10)
     guard let loadResult = loadReply?["result"] as? [String: Any],
@@ -721,15 +742,6 @@ func runSupervisor(stateDir: String) -> Never {
     }
 
     emitLine(["ready": true])
-
-    signal(SIGTERM, SIG_IGN)
-    signal(SIGINT, SIG_IGN)
-    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    termSource.setEventHandler { stopChrome(); exit(0) }
-    termSource.resume()
-    let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    intSource.setEventHandler { stopChrome(); exit(0) }
-    intSource.resume()
 
     // Watch Chrome exit.
     Thread.detachNewThread {
