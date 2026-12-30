@@ -15,12 +15,19 @@ OBJS := $(DYLIB:src/dylib/%.m=build/obj/%.o) build/swift.o
 PAGE := src/dylib/Patches/Passkeys/page.js
 SEARCH_PAGE := src/dylib/Patches/SearchRouter/submit.js
 FACES := $(wildcard src/dylib/Settings/Contributors/*.jpg)
+ICONS := src/dylib/Patches/IconPicker
+ICON_DATA := build/icons.bin $(ICONS)/LICENSE.txt
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
-LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(call embed,__search_js,$(SEARCH_PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face)))
+LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib $(call embed,__passkeys_js,$(PAGE)) $(call embed,__search_js,$(SEARCH_PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face))) \
+	$(call embed,__doo_icons,build/icons.bin) $(call embed,__doo_license,$(ICONS)/LICENSE.txt)
 
 all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(SEARCH_PAGE) $(FACES)
+build/icons.bin: scripts/pack-icons.swift $(ICONS)/stroke.json $(ICONS)/groups.json
+	@mkdir -p build
+	swift $< $(ICONS) $@
+
+build/RadianTweaks.dylib: $(OBJS) $(PAGE) $(SEARCH_PAGE) $(FACES) $(ICON_DATA)
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -108,7 +115,7 @@ test: all build/Inspect.dylib
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(SEARCH_PAGE) $(FACES)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGE) $(SEARCH_PAGE) $(FACES) $(ICON_DATA)
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton
