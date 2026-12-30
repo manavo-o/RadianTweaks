@@ -543,6 +543,9 @@ reopenUser.focus();
 const clickFieldId = messages.at(-1).fieldId;
 dispatchEvent({ type: "scroll", target: document });
 assert.equal(messages.at(-1).kind, "dismiss");
+const afterScroll = messages.length;
+dispatchEvent({ type: "scroll", target: document });
+assert.equal(messages.length, afterScroll);
 dispatchEvent({ type: "click", isTrusted: true, target: reopenUser, composedPath: () => [reopenUser] });
 assert.equal(messages.at(-1).kind, "focus");
 assert.equal(messages.at(-1).fieldId, clickFieldId);
@@ -620,4 +623,6 @@ if os.path.exists("/Applications/Google Chrome.app"):
             rc = sup.wait(timeout=10)
             assert rc == 0, f"supervisor exited {rc}"
     print("✓ headless Chrome anonymous-pipe bridge loads pejdijmoenmkgeppbflobdenhhabjlaj and reaches com.apple.passwordmanager")
+else:
+    print("? Google Chrome isn't in Applications, so the live bridge wasn't tested")
 PY

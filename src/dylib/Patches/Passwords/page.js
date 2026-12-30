@@ -18,6 +18,7 @@
   let activeKind = null;
   let panelOpen = false;
   let panelHasSelection = false;
+  let announced = false; // whether Passwords.m knows about the active field
   let isFilling = false;
   let disabled = false;
   let lastSaved = { key: null, at: 0 };
@@ -232,7 +233,9 @@
   const dismiss = () => {
     panelOpen = false;
     panelHasSelection = false;
-    if (activeFieldId) emit("dismiss", { fieldId: activeFieldId });
+    // Scrolling and resizing call this many times a second.
+    if (activeFieldId && announced) emit("dismiss", { fieldId: activeFieldId });
+    announced = false;
   };
 
   const notifyFocus = (el, kind, force = false) => {
@@ -243,6 +246,7 @@
     activeField = el;
     activeFieldId = idForField(el);
     activeKind = kind;
+    announced = true;
     const { pw } = findPair(el);
     emit("focus", {
       fieldId: activeFieldId,
