@@ -76,7 +76,7 @@ final class FirefoxBridge: Bridge {
 
     func connect(extension path: String) -> String? {
         defer { unlink(folder + "/s"); rmdir(folder) }
-        let deadline = Date(timeIntervalSinceNow: 15)
+        let deadline = Date(timeIntervalSinceNow: 30)
         while !open() {
             if Date() > deadline || isClosed || hasExited { return "It didn’t start." }
             usleep(50_000)
@@ -99,7 +99,7 @@ final class FirefoxBridge: Bridge {
             isReady = $0 == "function"
             started.signal()
         }
-        guard started.wait(timeout: .now() + 8) == .success, isReady else { return "The extension didn’t start." }
+        guard started.wait(timeout: .now() + 15) == .success, isReady else { return "The extension didn’t start." }
         nextEvent()
         return nil
     }
