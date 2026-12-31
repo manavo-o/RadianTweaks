@@ -20,16 +20,16 @@ ICONS := src/dylib/Patches/IconPicker
 ICON_DATA := build/icons.bin $(ICONS)/LICENSE.txt
 embed = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker $1 -Xlinker $2
 LINK := swiftc -target $(TARGET) -emit-library $(FRAMEWORKS) -Xlinker -install_name -Xlinker @rpath/RadianTweaks.dylib \
-	$(call embed,__passkeys_js,$(PASSKEYS_PAGE)) $(call embed,__passwords_js,$(PASSWORDS_PAGE)) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face))) \
+	$(call embed,__passkeys_js,$(PASSKEYS_PAGE)) $(call embed,__passwords_js,$(PASSWORDS_PAGE)) $(call embed,__apple_pw,build/apple-passwords) $(foreach face,$(FACES),$(call embed,__by_$(basename $(notdir $(face))),$(face))) \
 	$(call embed,__doo_icons,build/icons.bin) $(call embed,__doo_license,$(ICONS)/LICENSE.txt)
 
-all: build/radian build/radianpatch build/safari-passkey build/apple-passwords build/RadianTweaks.dylib build/patches.json
+all: build/radian build/radianpatch build/safari-passkey build/RadianTweaks.dylib build/patches.json
 
 build/icons.bin: scripts/pack-icons.swift $(ICONS)/stroke.json $(ICONS)/groups.json
 	@mkdir -p build
 	swift $< $(ICONS) $@
 
-build/RadianTweaks.dylib: $(OBJS) $(PAGES) $(FACES) $(ICON_DATA)
+build/RadianTweaks.dylib: $(OBJS) $(PAGES) $(FACES) $(ICON_DATA) build/apple-passwords
 	$(LINK) -o $@ $(OBJS)
 
 # Also writes the header the Objective-C files use to reach the Swift ones.
@@ -56,14 +56,14 @@ build/safari-passkey: $(wildcard src/passkey/*) Makefile
 	swiftc -target $(TARGET) -swift-version 5 -O $(call embed,__safari_js,src/passkey/safari.js) -o $@ src/passkey/main.swift
 	codesign --force --sign - --identifier com.radiantweaks.safari-passkey --options runtime --entitlements src/passkey/entitlements.plist $@
 
-# Launches headless Google Chrome under Apple's extension ID and relays native messaging to Radian.
+# Runs a browser that Apple has approved in the background, and passes messages between Radian and Apple's helper.
 build/apple-passwords: $(wildcard src/passwords/* src/passwords/extension/*) Makefile
 	@mkdir -p build
 	swiftc -target $(TARGET) -swift-version 5 -O \
-		$(call embed,__manifest_json,src/passwords/extension/manifest.json) \
+		$(call embed,__manifest_json,src/passwords/extension/manifest.json) $(call embed,__firefox_json,src/passwords/extension/firefox.json) \
 		$(call embed,__background_js,src/passwords/extension/background.js) \
 		$(call embed,__apple_js,src/passwords/extension/apple.js) \
-		-o $@ src/passwords/main.swift
+		-o $@ $(wildcard src/passwords/*.swift)
 	codesign --force --sign - --identifier com.radiantweaks.apple-passwords --options runtime $@
 
 # The radian command, with the version of RadianTweaks.
@@ -131,7 +131,7 @@ test: all build/Inspect.dylib
 	tests/update.sh
 
 # The add-on with those three, for tests.
-build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGES) $(FACES) $(ICON_DATA)
+build/Inspect.dylib: $(OBJS) build/obj/DevTools/Inspect.o build/obj/DevTools/Background.o build/obj/DevTools/Preferences.o $(PAGES) $(FACES) $(ICON_DATA) build/apple-passwords
 	$(LINK) -o $@ $(filter %.o,$^)
 
 # make patch NAME=HideFooButton

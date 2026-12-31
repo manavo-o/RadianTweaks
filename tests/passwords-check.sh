@@ -569,60 +569,41 @@ assert.equal(messages.at(-1).kind, "dismiss");
 console.log("✓ page.js native-popover protocol, classification, stale-edit, OTP, and save checks");
 JS
 
-# 3. Live anonymous-pipe Chrome bridge check (no socket, no token, no second native-messaging host).
-python3 - <<'PY'
-import json, os, subprocess, tempfile
+# 3. The real thing, with a browser that's installed. Apple's helper answers before it's unlocked. GitHub's machines have none set up.
+[[ -z ${CI:-} ]] || exit 0
+python3 -I - $PWD/build/apple-passwords <<'PY'
+import json, subprocess, sys, tempfile, threading
 
-exe = os.path.abspath("build/apple-passwords")
+helper = sys.argv[1]
+assert subprocess.run([helper, "--bridge"], capture_output=True, timeout=5).returncode == 2
 
-# Reject legacy 4-arg socket invocation
-bad = subprocess.run([exe, "--bridge", "/tmp/x", "/tmp/x/bridge.sock"], capture_output=True, timeout=5)
-assert bad.returncode == 2, f"expected usage exit 2, got {bad.returncode}"
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    bridge = subprocess.Popen([helper, "--bridge", folder + "/passwords"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    giving_up = threading.Timer(60, bridge.kill)
+    giving_up.start()
+    said = []
 
-if os.path.exists("/Applications/Google Chrome.app"):
-    with tempfile.TemporaryDirectory() as td:
-        state = os.path.join(td, "passwords")
-        sup = subprocess.Popen([exe, "--bridge", state], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            ready = json.loads(sup.stdout.readline().decode())
-            assert ready.get("ready") is True, ready
-            assert not os.path.exists(os.path.join(state, "bridge.sock"))
-            assert not os.path.exists(os.path.join(state, "bridge.token"))
-            assert not os.path.exists(os.path.join(state, "chrome", "NativeMessagingHosts", "com.radiantweaks.passwords.json"))
+    def answer(to):
+        for line in iter(bridge.stdout.readline, b""):
+            said.append(json.loads(line))
+            if to(said[-1]): return said[-1]
+        sys.exit(f"✗ apple-passwords stopped: {said}")
 
-            sup.stdin.write((json.dumps({"id": 1, "action": "status"}) + "\n").encode())
-            sup.stdin.flush()
-            reply = None
-            for _ in range(6):
-                obj = json.loads(sup.stdout.readline().decode())
-                if obj.get("id") == 1:
-                    reply = obj
-                    break
-            assert reply and reply.get("ok") is True, reply
-            assert reply.get("state") == "needs_pin", reply
-            assert "capabilities" in reply, reply
-
-            # Unknown action rejected cleanly
-            sup.stdin.write((json.dumps({"id": 2, "action": "nope"}) + "\n").encode())
-            sup.stdin.flush()
-            bad_reply = None
-            for _ in range(6):
-                obj = json.loads(sup.stdout.readline().decode())
-                if obj.get("id") == 2:
-                    bad_reply = obj
-                    break
-            assert bad_reply and bad_reply.get("ok") is False, bad_reply
-
-            # Invalid JSON rejected without crashing bridge
-            sup.stdin.write(b"{not-json}\n")
-            sup.stdin.flush()
-            err_reply = json.loads(sup.stdout.readline().decode())
-            assert err_reply.get("ok") is False, err_reply
-        finally:
-            sup.stdin.close()
-            rc = sup.wait(timeout=10)
-            assert rc == 0, f"supervisor exited {rc}"
-    print("✓ headless Chrome anonymous-pipe bridge loads pejdijmoenmkgeppbflobdenhhabjlaj and reaches com.apple.passwordmanager")
-else:
-    print("? Google Chrome isn't in Applications, so the live bridge wasn't tested")
+    if "missing" in answer(lambda each: "ready" in each or "missing" in each):
+        print("? no browser that Apple has approved is installed, so the bridge wasn't tested")
+        sys.exit()
+    def ask(line):
+        bridge.stdin.write(line + b"\n")
+        bridge.stdin.flush()
+    ask(b'{"id": 1, "action": "status"}')
+    status = answer(lambda each: each.get("id") == 1)
+    assert status["ok"] and status["state"] == "needs_pin" and "capabilities" in status, status
+    ask(b'{"id": 2, "action": "nope"}')
+    assert answer(lambda each: each.get("id") == 2)["ok"] is False
+    ask(b"{not-json}")
+    assert answer(lambda each: "id" not in each and "event" not in each)["ok"] is False
+    bridge.stdin.close()
+    assert bridge.wait(timeout=10) == 0
+    giving_up.cancel()
+print("✓ a hidden browser gets an answer from Apple's helper")
 PY

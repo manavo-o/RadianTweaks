@@ -49,7 +49,7 @@ opened() {
 
 release() {
   local new=$work/new; rm -rf $new; mkdir -p $new $work/releases/download/$1 $work/releases/latest/download
-  addon $1 $new/RadianTweaks.dylib; echo '{"patches":[]}' >$new/patches.json; cp $patch $new/radianpatch; for tool in radiantweaks safari-passkey apple-passwords radian radian-libc.so; do cp /usr/bin/true $new/$tool; done
+  addon $1 $new/RadianTweaks.dylib; echo '{"patches":[]}' >$new/patches.json; cp $patch $new/radianpatch; for tool in radiantweaks safari-passkey radian radian-libc.so; do cp /usr/bin/true $new/$tool; done
   ditto -c -k $new $work/releases/download/$1/RadianTweaks.zip
   echo "{\"tag\":\"$1\",\"digest\":\"$(shasum -a 256 $work/releases/download/$1/RadianTweaks.zip | cut -d' ' -f1)\",\"radian\":\"1.0\"}" >$work/releases/latest/download/release.json
 }

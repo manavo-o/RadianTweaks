@@ -1,3 +1,6 @@
+// Based on iCloud Passwords for Firefox by au2001 (https://github.com/au2001/icloud-passwords-firefox), under the
+// Apache License 2.0 in LICENSE. Rewritten without its dependencies, and changed to answer Radian instead of a popup.
+
 // Talks to Apple's com.apple.passwordmanager native helper using SRP-6a (RFC 5054 3072-bit) + AES-GCM.
 
 const APPLE_HOST = "com.apple.passwordmanager";

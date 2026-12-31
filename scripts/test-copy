@@ -23,7 +23,7 @@ if [[ $(build $RADIANPATCH_APP) != $(build $radian) || ! -e $RADIANPATCH_HOME/Ra
   gktool scan $RADIANPATCH_APP >/dev/null
 fi
 for file in RadianTweaks.dylib patches.json; do cp build/$file $RADIANPATCH_HOME/.new; mv -f $RADIANPATCH_HOME/.new $RADIANPATCH_HOME/$file; done
-for file in build/radianpatch build/safari-passkey build/apple-passwords build/radian-libc.so build/radian cli/target/release/radiantweaks; do [[ -e $file ]] && { cp -c $file $RADIANPATCH_HOME/.new; mv -f $RADIANPATCH_HOME/.new $RADIANPATCH_HOME/bin/${file:t}; }; done
+for file in build/radianpatch build/safari-passkey build/radian-libc.so build/radian cli/target/release/radiantweaks; do [[ -e $file ]] && { cp -c $file $RADIANPATCH_HOME/.new; mv -f $RADIANPATCH_HOME/.new $RADIANPATCH_HOME/bin/${file:t}; }; done
 $RADIANPATCH_HOME/bin/radianpatch install >/dev/null
 
 [[ ${1:-} == --open ]] || exit 0

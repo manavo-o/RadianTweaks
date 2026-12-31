@@ -518,9 +518,16 @@
       dismiss();
     }
     if (target instanceof Element) {
+      // For pages that sign you in without submitting a form. Every button is a submit button unless it says otherwise,
+      // so one that doesn't say has to read like one, or "Show password" would save a password you're still typing.
       const btn = target.closest('button, input[type="submit"]');
-      if (btn && (btn.tagName === "INPUT" || btn.type === "submit")) {
-        maybeSave(btn.form || btn.closest("form") || document);
+      if (btn && btn.type === "submit") {
+        const label = `${btn.value || ""} ${btn.textContent} ${btn.getAttribute("aria-label") || ""}`;
+        const isExplicit = btn.form && btn.hasAttribute("type");
+        if (!/show|hide|reveal|forgot|reset|toggle/i.test(label) &&
+            (isExplicit || /log.?in|sign.?(in|up|on)|register|continue|next|submit|create|join|save|change|update/i.test(label))) {
+          maybeSave(btn.form || document);
+        }
       }
     }
   }, true);

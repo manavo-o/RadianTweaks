@@ -1,22 +1,21 @@
 #import "StdPatch/Web.h"
 #import "StdPatch/CEF.h"
 #import "RadianTweaks-Swift.h"
+#import <Carbon/Carbon.h>
 #import <dlfcn.h>
 #import <mach-o/getsect.h>
 #import <sys/stat.h>
+#import <sys/xattr.h>
 
-// Bridges Radian web pages to Apple Passwords via headless Google Chrome running an unpacked extension
-// under Apple's extension ID (pejdijmoenmkgeppbflobdenhhabjlaj). All IPC runs over anonymous pipes
-// (Radian <-> apple-passwords stdin/stdout <-> Chrome --remote-debugging-pipe <-> extension worker) with
-// no listening socket, token file, or second native-messaging host. The autofill popover is rendered as
-// a native non-activating AppKit NSPanel so saved login lists and UI never enter the page DOM.
+// Fills logins from Apple Passwords. Apple only answers browsers it has approved, so apple-passwords (src/passwords) runs
+// one you have, without a window, and asks through that. The menu is a panel of our own, so pages never see what's in it.
 
 enum {
     kMaxPageMessageLength = 65536,
     kMaxBridgeLineLength = 1 << 20,
     kMaxUsernameLength = 1024,
     kMaxPasswordLength = 4096,
-    kBridgeStartupTimeoutSeconds = 25,
+    kBridgeStartupTimeoutSeconds = 60,
 };
 
 static RTPatch *sPatch;
@@ -33,9 +32,31 @@ static NSString *sState = @"disconnected";
 static NSString *sLastError;
 static BOOL sPinOpen;
 static NSAlert *sPinAlert;
+static NSTimeInterval sReturnPressed;  // on a keyboard
 
-static NSString *Helper(void) { return RTSupport(@"bin/apple-passwords"); }
 static NSString *StateDir(void) { return RTSupport(@"passwords"); }
+
+static NSData *Embedded(const char *section) {
+    Dl_info here;
+    unsigned long size = 0;
+    dladdr(&sPatch, &here);
+    const uint8_t *bytes = getsectiondata(here.dli_fbase, "__TEXT", section, &size);
+    return [NSData dataWithBytesNoCopy:(void *)bytes length:size freeWhenDone:NO];
+}
+
+/// apple-passwords is inside this add-on, because the installer of an older RadianTweaks leaves out files it doesn't know.
+static NSString *Helper(void) {
+    const char *test = getenv("RADIANTWEAKS_APPLE_PASSWORDS");
+    if (test) return @(test);
+    NSString *path = [StateDir() stringByAppendingPathComponent:@"apple-passwords"];
+    NSData *helper = Embedded("__apple_pw");
+    if (![helper isEqual:[NSData dataWithContentsOfFile:path]]) {
+        [helper writeToFile:path atomically:YES];
+        removexattr(path.fileSystemRepresentation, "com.apple.quarantine", 0);
+        chmod(path.fileSystemRepresentation, 0700);
+    }
+    return path;
+}
 static BOOL Available(void) { return RTHasWebPages(); }
 
 static BOOL IsAllowedState(NSString *state) {
@@ -310,8 +331,16 @@ static void DismissPanel(BOOL notifyPage) {
     RTWebPage *prevPage = sPanelPage;
     BOOL wasOpen = sPanel != nil && sPanel.visible;
     if (sPanel) {
-        if (sPanel.parentWindow) [sPanel.parentWindow removeChildWindow:sPanel];
-        [sPanel orderOut:nil];
+        sPanel.ignoresMouseEvents = YES;
+        NSUInteger closing = sMenuGen;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = 0.12;
+            sPanel.animator.alphaValue = 0;
+        } completionHandler:^{
+            if (closing != sMenuGen || sPanelItems.count) return;
+            if (sPanel.parentWindow) [sPanel.parentWindow removeChildWindow:sPanel];
+            [sPanel orderOut:nil];
+        }];
     }
     sPanelItems = @[];
     sPanelNote = nil;
@@ -485,7 +514,7 @@ static void RenderPanel(void) {
     for (NSDictionary *item in sPanelItems) {
         NSString *kind = item[@"kind"];
         CGFloat h = 44.0;
-        if ([kind isEqual:@"unlock"]) h = 62.0;
+        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) h = 62.0;
         else if ([kind isEqual:@"openPasswords"] || [kind isEqual:@"createPassword"]) h = [item[@"subtitle"] length] ? 48.0 : 36.0;
         [rowHeights addObject:@(h)];
         totalListHeight += h;
@@ -559,7 +588,7 @@ static void RenderPanel(void) {
         row.showTopDivider = (i > 0 || sPanelShowHeader || sPanelNote.length > 0);
         row.onHover = ^(NSInteger idx, BOOL inside) {
             if (menuGen != sMenuGen || sPanelPage != boundPage || ![sPanelFieldId isEqual:boundFieldId]) return;
-            if (inside) {
+            if (inside && ![kind isEqual:@"busy"]) {
                 sSelectedIndex = idx;
                 UpdateRowHighlight(NO);
             } else if (sSelectedIndex == idx) {
@@ -573,18 +602,26 @@ static void RenderPanel(void) {
         };
 
         CGFloat textX = 12.0;
-        if ([kind isEqual:@"unlock"]) {
+        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) {
             NSImage *appIcon = PasswordsAppIcon();
             if (appIcon) {
                 NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
                 iv.frame = NSMakeRect(11, 12, 38, 38);
                 [row addSubview:iv];
             }
+            if ([kind isEqual:@"busy"]) {
+                NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(panelWidth - 28, 23, 16, 16)];
+                spinner.style = NSProgressIndicatorStyleSpinning;
+                spinner.controlSize = NSControlSizeSmall;
+                [spinner startAnimation:nil];
+                [row addSubview:spinner];
+            }
             textX = 60.0;
             NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-            t.frame = NSMakeRect(textX, 9, panelWidth - textX - 12, 18);
+            CGFloat textWidth = panelWidth - textX - ([kind isEqual:@"busy"] ? 36 : 12);
+            t.frame = NSMakeRect(textX, 9, textWidth, 18);
             NSTextField *sub = MakeLabel(item[@"subtitle"], [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, YES);
-            sub.frame = NSMakeRect(textX, 28, panelWidth - textX - 12, 30);
+            sub.frame = NSMakeRect(textX, 28, textWidth, 30);
             [row addSubview:t];
             [row addSubview:sub];
         } else if ([kind isEqual:@"createPassword"]) {
@@ -638,7 +675,23 @@ static void RenderPanel(void) {
     sPanel.contentView = effect;
     sPanelHostWindow = hostWindow;
 
-    [sPanel setFrame:panelFrame display:YES];
+    BOOL appears = !sPanel.visible || sPanel.ignoresMouseEvents;
+    sPanel.ignoresMouseEvents = NO;
+    if (appears && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        // Out of the field, which is above it or, if there's no room, below.
+        NSRect field = [browserView.window convertRectToScreen:[browserView convertRect:browserView.bounds toView:nil]];
+        BOOL below = NSMidY(panelFrame) < NSMaxY(field) - sPanelFieldRect.origin.y * NSHeight(field) / MAX(sPanelViewport.height, 1);
+        [sPanel setFrame:NSOffsetRect(panelFrame, 0, below ? 8 : -8) display:YES];
+    } else {
+        [sPanel setFrame:panelFrame display:YES];
+    }
+    if (appears) sPanel.alphaValue = 0;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.2;
+        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1];
+        [sPanel.animator setFrame:panelFrame display:YES];
+        sPanel.animator.alphaValue = 1;
+    }];
     if (sPanel.parentWindow != hostWindow) {
         if (sPanel.parentWindow) [sPanel.parentWindow removeChildWindow:sPanel];
         [hostWindow addChildWindow:sPanel ordered:NSWindowAbove];
@@ -726,6 +779,20 @@ static void BuildUnlockedMenu(void) {
     RenderPanel();
 }
 
+/// Until the code is on screen. The browser takes seconds to start, and longer the first time.
+static void ShowBusyPanel(void) {
+    sPanelItems = @[ @{
+        @"kind" : @"busy",
+        @"title" : @"Connecting to Passwords…",
+        @"subtitle" : @"The first time takes a little longer.",
+    } ];
+    sPanelNote = nil;
+    sPanelShowHeader = NO;
+    sPanelLoading = YES;
+    sSelectedIndex = -1;
+    RenderPanel();
+}
+
 static void ShowLockedPanel(void) {
     sPanelItems = @[ @{
         @"kind" : @"unlock",
@@ -740,26 +807,18 @@ static void ShowLockedPanel(void) {
 
 #pragma mark Anonymous-Pipe Bridge
 
+static NSString *const kNoBrowser = @"No browser that Apple has approved is installed.";
+
 static void Explain(NSString *missing) {
-    BOOL chrome = [missing isEqual:@"chrome"];
+    BOOL browser = [missing isEqual:@"browser"];
     NSAlert *alert = [NSAlert new];
-    alert.messageText = chrome ? @"Google Chrome Needed for Passwords" : @"Apple Passwords Unavailable";
-    alert.informativeText = chrome
-        ? @"Apple Passwords only connects to approved browsers like Google Chrome. Install Google Chrome, then try again."
-        : @"Apple’s Passwords helper didn’t respond. Make sure Passwords is set up on this Mac and Google Chrome is up to date.";
-    if (chrome) {
-        [alert addButtonWithTitle:@"Download Chrome"];
-        [alert addButtonWithTitle:@"Cancel"];
-    } else {
-        [alert addButtonWithTitle:@"OK"];
-    }
-    void (^done)(NSModalResponse) = ^(NSModalResponse response) {
-        if (chrome && response == NSAlertFirstButtonReturn)
-            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://www.google.com/chrome/"]];
-    };
+    alert.messageText = browser ? @"Passwords Needs Another Browser" : @"Apple Passwords Didn’t Answer";
+    alert.informativeText = browser
+        ? @"Apple only shares passwords with browsers it has approved. Install Chrome, Firefox, Edge, Brave, Vivaldi, Zen or Helium. You don’t have to open it."
+        : @"Make sure the Passwords app is set up on this Mac, then try again.";
     NSWindow *window = NSApp.mainWindow;
-    if (window) [alert beginSheetModalForWindow:window completionHandler:done];
-    else done([alert runModal]);
+    if (window) [alert beginSheetModalForWindow:window completionHandler:nil];
+    else [alert runModal];
 }
 
 static void FailAll(NSString *error) {
@@ -800,7 +859,7 @@ static void HandleBridgeMessage(NSData *data) {
     if (![msg isKindOfClass:NSDictionary.class]) return;
     if ([msg[@"missing"] isKindOfClass:NSString.class]) {
         NSString *missing = msg[@"missing"];
-        StopBridge(@"Google Chrome is required for Apple Passwords.");
+        StopBridge(kNoBrowser);
         Explain(missing);
         return;
     }
@@ -871,8 +930,9 @@ static void EnsureBridge(void (^done)(BOOL ok, NSString *error)) {
     if (sBridge) return;
 
     sLastError = nil;
-    NSString *dir = StateDir(), *helper = Helper();
+    NSString *dir = StateDir();
     if (!EnsurePrivateStateDir(dir)) return StopBridge(@"Couldn’t prepare the Passwords folder.");
+    NSString *helper = Helper();
     if (!IsValidHelperExecutable(helper)) return StopBridge(@"apple-passwords has invalid permissions.");
 
     NSTask *task = [NSTask new];
@@ -1115,7 +1175,6 @@ static BOOL IsHelperOrSelfFrontmost(void) {
         @"com.apple.CoreServicesUIAgent",
         @"com.apple.UserNotificationCenter",
         @"com.apple.notificationcenterui",
-        @"com.google.Chrome",
     ]) {
         if ([front hasPrefix:prefix]) return YES;
     }
@@ -1257,7 +1316,7 @@ static void Unlock(NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *e
     EnsureBridge(^(BOOL ok, NSString *error) {
         if (!ok) {
             sPinOpen = NO;
-            BOOL explained = [error isEqual:@"Google Chrome is required for Apple Passwords."];
+            BOOL explained = [error isEqual:kNoBrowser];
             return done(NO, error, explained);
         }
         if ([sState isEqual:@"unlocked"]) {
@@ -1381,20 +1440,25 @@ static void ActivateItemAtIndex(NSInteger index) {
     BOOL hasPasswordField = sPanelHasPasswordField;
     NSInteger inputVersion = sPanelInputVersion;
     NSString *kind = item[@"kind"];
+    if ([kind isEqual:@"busy"]) return;
 
-    DismissPanel(YES);
+    if ([kind isEqual:@"unlock"] && !sBridgeReady && !sPinOpen && !sUnlockPage) ShowBusyPanel();
+    else DismissPanel(YES);
 
     if ([kind isEqual:@"unlock"]) {
         if (sPinOpen || sUnlockPage != nil) return;
         NSWindow *hostWindow = RTBrowserView(page.tabID).window;
+        // The view inside the browser view that has the keyboard. The browser view itself doesn't pass keys on.
+        __weak NSView *typing = [hostWindow.firstResponder isKindOfClass:NSView.class] ? (NSView *)hostWindow.firstResponder : nil;
         [page findURL:^(NSString *url) {
-            if (sPinOpen || sUnlockPage != nil || !IsAllowedURL(url) || !NSApp.active) return;
+            if (sPinOpen || sUnlockPage != nil || !IsAllowedURL(url) || !NSApp.active) return DismissPanel(YES);
             sUnlockPage = page;
             sUnlockFieldId = fieldId;
             Unlock(hostWindow, ^(BOOL unlocked, NSString *error, BOOL explained) {
                 RTWebPage *pendingPage = sUnlockPage;
                 NSString *pendingFieldId = sUnlockFieldId;
                 if (pendingPage == page && [pendingFieldId isEqual:fieldId]) ClearPendingUnlock();
+                if (sPanelItems.count && [sPanelItems[0][@"kind"] isEqual:@"busy"]) DismissPanel(YES);
                 if (!unlocked) {
                     if (!explained && error.length) ShowUnlockError(error, hostWindow);
                     return;
@@ -1405,7 +1469,7 @@ static void ActivateItemAtIndex(NSInteger index) {
                     NSWindow *win = bv.window;
                     if (bv && win && !bv.hiddenOrHasHiddenAncestor && NSApp.active) {
                         [win makeKeyAndOrderFront:nil];
-                        [win makeFirstResponder:bv];
+                        [win makeFirstResponder:[typing isDescendantOf:bv] ? typing : bv];
                     }
                     // Wait briefly for CEF to finish restoring focus after the sheet closes, then refresh
                     // fresh geometry/inputVersion from the active field (so clicks always pass findURL:).
@@ -1620,7 +1684,8 @@ static void Received(RTWebPage *page, NSString *text) {
             UpdateRowHighlight(YES);
             return;
         }
-        if ([key isEqual:@"Enter"] && sSelectedIndex >= 0) {
+        if ([key isEqual:@"Enter"] && sSelectedIndex >= 0 && NSProcessInfo.processInfo.systemUptime - sReturnPressed < 1) {
+            sReturnPressed = 0;
             ActivateItemAtIndex(sSelectedIndex);
         }
         return;
@@ -1643,11 +1708,12 @@ static void Received(RTWebPage *page, NSString *text) {
 static void Install(RTPatch *patch) {
     sPatch = patch;
     sPages = [NSMutableSet set];
-    Dl_info here;
-    unsigned long size = 0;
-    dladdr(&sPatch, &here);
-    const uint8_t *script = getsectiondata(here.dli_fbase, "__TEXT", "__passwords_js", &size);
-    sScript = RTInstallIsolatedPageScript([[NSString alloc] initWithBytes:script length:size encoding:NSUTF8StringEncoding], ^(RTWebPage *page, NSString *text) { Received(page, text); }, ^{
+    // Programs can press keys in pages with the radian command. Those don't come through here, and mustn't fill a password they could read.
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) sReturnPressed = NSProcessInfo.processInfo.systemUptime;
+        return event;
+    }];
+    sScript = RTInstallIsolatedPageScript([[NSString alloc] initWithData:Embedded("__passwords_js") encoding:NSUTF8StringEncoding], ^(RTWebPage *page, NSString *text) { Received(page, text); }, ^{
         sPatch->unavailable = YES;
         RTSetPatch(sPatch, NO);
         RTPostStateChanged();
@@ -1674,7 +1740,11 @@ static void Install(RTPatch *patch) {
 }
 
 static void Apply(RTPatch *patch) {
-    if (!patch->on) StopBridge(nil);
+    if (!patch->on) {
+        StopBridge(nil);
+        NSString *folder = StateDir();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [NSFileManager.defaultManager removeItemAtPath:folder error:nil]; });
+    }
     Broadcast(@"__state", @{ @"enabled" : @(patch->on) });
     RTSetPageScriptOn(sScript, patch->on);
 }
@@ -1683,7 +1753,7 @@ RT_PATCH(Passwords) {
     .key = @"passwords",
     .order = 115,
     .title = @"Passwords",
-    .detail = @"Fill and save logins and verification codes from Apple Passwords using Google Chrome.",
+    .detail = @"Fills and saves logins and verification codes with Apple Passwords. Needs Chrome, Firefox or another browser Apple has approved.",
     .section = @"Websites",
     .color = RTColorGreen,
     .glyph = @"<circle cx='16' cy='22' r='7.5'/><path d='M23.5 22H37M31.5 22V28M37 22V27'/>",

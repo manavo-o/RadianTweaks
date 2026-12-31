@@ -26,7 +26,6 @@ put build/RadianTweaks.dylib RadianTweaks.dylib
 put build/patches.json patches.json
 put build/radianpatch bin/radianpatch
 put build/safari-passkey bin/safari-passkey
-put build/apple-passwords bin/apple-passwords
 put build/radian-libc.so bin/radian-libc.so
 put build/radian bin/radian
 [ -z "$command" ] || put "$command" bin/radiantweaks

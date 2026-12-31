@@ -1,16 +1,18 @@
 #!/bin/zsh
 # Tests that pages reach the passwords tweak in the test copy of Radian, alongside passkeys,
-# with an anonymous-pipe stand-in for bin/apple-passwords. Run by make test.
+# with a stand-in for apple-passwords. Run by make test.
 set -uo pipefail
 cd "${0:A:h}/.."
 scripts/test-copy || exit 1
 source scripts/test-env
 rm -f $RADIANPATCH_HOME/safe-mode.plist $RADIANPATCH_HOME/cli/RadianControl.sock
 
-backup=$(mktemp)
-cp $RADIANPATCH_HOME/bin/apple-passwords $backup
+# This one can press a real Return, which programs can't.
+make -s build/Inspect.dylib || exit 1
+cp build/Inspect.dylib $RADIANPATCH_HOME/.new && mv -f $RADIANPATCH_HOME/.new $RADIANPATCH_HOME/RadianTweaks.dylib
+export RADIANTWEAKS_APPLE_PASSWORDS=$test/apple-passwords
 cleanup() {
-  mv -f $backup $RADIANPATCH_HOME/bin/apple-passwords
+  rm -f $RADIANTWEAKS_APPLE_PASSWORDS
   defaults delete $RADIANTWEAKS_DOMAIN passwords 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passkeys 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN commandLine 2>/dev/null || true
@@ -24,7 +26,7 @@ defaults write $RADIANTWEAKS_DOMAIN commandLine -bool YES
 
 saved_file=$test/passwords-saved.json
 rm -f $saved_file
-cat >$RADIANPATCH_HOME/bin/apple-passwords <<S
+cat >$RADIANTWEAKS_APPLE_PASSWORDS <<S
 #!/usr/bin/env python3
 import json, sys
 
@@ -70,7 +72,7 @@ for line in sys.stdin:
     else:
         send({"id": mid, "ok": False, "error": f"unknown {action}"})
 S
-chmod +x $RADIANPATCH_HOME/bin/apple-passwords
+chmod +x $RADIANTWEAKS_APPLE_PASSWORDS
 
 python3 -I - $RADIANPATCH_APP $RADIANPATCH_HOME $test/passwords.log $saved_file <<'P'
 import http.server, json, os, subprocess, sys, threading, time
@@ -124,27 +126,33 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 radian = subprocess.Popen([app + '/Contents/MacOS/Radian', '--isolated-profile'], stdout=open(log_path, 'w'), stderr=subprocess.STDOUT)
 print(radian.pid, file=open(log_path + '.pid', 'w'))
-time.sleep(2)
-subprocess.run(['open', '-a', app, f'http://localhost:{server.server_port}/login'])
+def rcli(*args):
+    return subprocess.run([home + '/bin/radian', *args], capture_output=True, text=True, timeout=30)
+def press_return():
+    subprocess.run(['notifyutil', '-p', 'com.radiantweaks.test.return'], stdout=subprocess.DEVNULL)
+for _ in range(80):
+    if os.path.exists(os.path.join(home, 'cli', 'RadianControl.sock')): break
+    time.sleep(0.25)
+opened = rcli('tabs', 'open', f'http://localhost:{server.server_port}/login', '--activate')
+if opened.returncode: print(opened.stdout, opened.stderr)
 
 if events['loaded'].wait(25):
-    for _ in range(40):
-        if os.path.exists(os.path.join(home, 'cli', 'RadianControl.sock')): break
-        time.sleep(0.1)
-    def rcli(*args):
-        return subprocess.run([home + '/bin/radian', *args], capture_output=True, text=True, timeout=30)
     rcli('here')
     # Verify synthetic JS keydown cannot trigger autofill
     rcli('click', '#user')
     time.sleep(0.3)
     rcli('eval', "dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))")
     time.sleep(0.3)
-    # Real trusted Enter unlocks, then ArrowDown + Enter autofills
-    rcli('press', 'Enter')
-    time.sleep(0.8)
+    # Return unlocks, but one from a program doesn't fill, because the program could then read the password
+    press_return()
+    time.sleep(1.2)
     rcli('press', 'ArrowDown')
     rcli('press', 'Enter')
     time.sleep(0.5)
+    stolen = json.loads(rcli('--json', 'eval', 'document.getElementById("pw").value').stdout)['data']['result']
+    said['program'] = 'ok' if stolen == '' else 'it filled ' + stolen
+    press_return()
+    time.sleep(0.7)
     vals = json.loads(rcli('--json', 'eval', '[document.getElementById("user").value, document.getElementById("pw").value]').stdout)['data']['result']
     said['autofill'] = 'ok' if vals == ['alice@example.com', 's3cr3t-password'] else str(vals)
     # Confirm no DOM popover was injected into the page
@@ -155,15 +163,15 @@ if events['loaded'].wait(25):
     rcli('click', '#email')
     time.sleep(0.3)
     rcli('press', 'ArrowDown')
-    rcli('press', 'Enter')
-    time.sleep(0.4)
+    press_return()
+    time.sleep(0.6)
     email_val = json.loads(rcli('--json', 'eval', 'document.getElementById("email").value').stdout)['data']['result']
     said['twostep'] = 'ok' if email_val == 'alice@example.com' else str(email_val)
 
     # Six-box OTP widget
     rcli('click', '#otp0')
     time.sleep(0.3)
-    rcli('press', 'Enter')
+    press_return()
     time.sleep(0.5)
     otp_val = json.loads(rcli('--json', 'eval', 'Array.from(document.querySelectorAll("#otp-wrap input")).map(b => b.value).join("")').stdout)['data']['result']
     said['otp'] = 'ok' if otp_val == '654321' else str(otp_val)
@@ -185,6 +193,7 @@ for name, title in {
     'hidden': "a page can't tell that Radian listens to it",
     'coexist': 'passwords and passkeys run together',
     'autofill': 'a page unlocks and autofills username and password',
+    'program': "a program can't fill a password",
     'nodom': 'no popover DOM enters the page',
     'twostep': 'a two-step login fills only the username',
     'otp': 'a verification code fills a six-box widget',

@@ -1,6 +1,6 @@
-// apple-passwords launches headless Google Chrome with our unpacked extension under Apple's extension ID
-// and bridges Radian directly to the extension's service worker over anonymous stdio + Chrome's
-// --remote-debugging-pipe. No listening socket, token file, or second native-messaging host is used.
+// apple-passwords runs a browser Apple has approved, without a window and with a profile of its own, because
+// Apple's Passwords helper only answers those. Our extension in it, under the ID of Apple's own, talks to the
+// helper, and this passes messages between the extension and Radian. Nothing listens on a port.
 
 import AppKit
 import CryptoKit
@@ -8,17 +8,8 @@ import Darwin
 import MachO
 import Security
 
-let appleExtensionID = "pejdijmoenmkgeppbflobdenhhabjlaj"
-let appleOrigin = "chrome-extension://\(appleExtensionID)/"
-let chromeBundleID = "com.google.Chrome"
 let maxFrameBytes = 1024 * 1024
 let maxEventBytes = 64 * 1024
-let bridgePushBinding = "__rtBridgePush"
-let chromeRequirement =
-    "identifier \"com.google.Chrome\" and anchor apple generic and " +
-    "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and " +
-    "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and " +
-    "certificate leaf[subject.OU] = EQHXZ8M8AV"
 
 let stdoutLock = NSLock()
 
@@ -63,26 +54,22 @@ func escapeJSLineSeparators(_ text: String) -> String {
 
 // MARK: Process & Filesystem Safety
 
+/// Makes macOS see what's opened as itself, not as part of what opened it. Otherwise a browser that changes
+/// its own app, which Chrome does when it starts, gets "apple-passwords was prevented from modifying apps".
+@discardableResult
+func disclaim(_ attributes: inout posix_spawnattr_t?) -> Bool {
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { return false }
+    return unsafeBitCast(symbol, to: (@convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32).self)(&attributes, 1) == 0
+}
+
 func standAlone() {
-    guard !CommandLine.arguments.contains("--alone"), let path = Bundle.main.executablePath,
-          let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { return }
-    let disclaim = unsafeBitCast(symbol, to: (@convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32).self)
+    guard !CommandLine.arguments.contains("--alone"), let path = Bundle.main.executablePath else { return }
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC))
-    guard disclaim(&attributes, 1) == 0 else { return }
+    guard disclaim(&attributes) else { return }
     var args: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("--alone")] + CommandLine.arguments.dropFirst().map { strdup($0) } + [nil]
     posix_spawn(nil, path, nil, &attributes, &args, environ)
-}
-
-func isValidChromeApp(_ appURL: URL) -> Bool {
-    var staticCode: SecStaticCode?
-    var requirement: SecRequirement?
-    guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
-          let staticCode,
-          SecRequirementCreateWithString(chromeRequirement as CFString, [], &requirement) == errSecSuccess,
-          let requirement else { return false }
-    return SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
 }
 
 struct ProcessIdentity: Equatable {
@@ -132,29 +119,22 @@ func processArguments(pid: Int32) -> [String]? {
     return args.count == argc ? args : nil
 }
 
-func stopStaleChrome(pidFile: String, userDataDir: String, chromeExe: String) {
-    let fd = open(pidFile, O_RDONLY | O_NOFOLLOW)
-    guard fd >= 0 else { return }
-    defer { close(fd) }
-    var st = stat()
-    guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(), (st.st_mode & 0o077) == 0,
-          st.st_size > 0, st.st_size <= 64 else { return }
-    var raw = [UInt8](repeating: 0, count: Int(st.st_size))
-    let count = Darwin.read(fd, &raw, raw.count)
-    guard count > 0 else { return }
-    let text = String(decoding: raw.prefix(count), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let pid = Int32(text), pid > 0 else { return }
-    let expectedExe = URL(fileURLWithPath: chromeExe).standardizedFileURL.path
-    guard let initial = processIdentity(pid: pid),
-          initial.uid == getuid(),
-          URL(fileURLWithPath: initial.path).standardizedFileURL.path == expectedExe,
-          let args = processArguments(pid: pid),
-          args.contains("--user-data-dir=\(userDataDir)") else { return }
-    guard let current = processIdentity(pid: pid), current == initial else { return }
-    kill(pid, SIGTERM)
-    for _ in 0..<20 {
-        if kill(pid, 0) != 0 && errno == ESRCH { break }
-        usleep(50_000)
+/// Stops the browser an earlier apple-passwords left running, if the process is still that one.
+func stopStaleBrowser(pidFile: String, profilesDir: String) {
+    guard let text = try? String(contentsOfFile: pidFile, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+    stopBrowser(pid: pid, profile: profilesDir)
+}
+
+func stopBrowser(pid: pid_t, profile: String) {
+    guard pid > 1, let initial = processIdentity(pid: pid), initial.uid == getuid(),
+          processArguments(pid: pid)?.contains(where: { $0.contains(profile) }) == true else { return }
+    for signal in [SIGTERM, SIGKILL] {
+        guard processIdentity(pid: pid) == initial else { return }
+        kill(pid, signal)
+        for _ in 0..<20 {
+            if kill(pid, 0) != 0 && errno == ESRCH { return }
+            usleep(50_000)
+        }
     }
 }
 
@@ -207,409 +187,86 @@ func sanitizedEnvironment() -> [String: String] {
     return out
 }
 
-// MARK: Chrome Launch & Anonymous CDP Pipe
+// MARK: Bridge
 
-func launchChrome(executable: String, profileDir: String) throws -> (pid: pid_t, writePipe: Int32, readPipe: Int32) {
-    var p2c: [Int32] = [0, 0]
-    var c2p: [Int32] = [0, 0]
-    guard pipe(&p2c) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-    guard pipe(&c2p) == 0 else {
-        close(p2c[0]); close(p2c[1])
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-    }
-
-    // Ensure child ends are >= 10 before dup2(src, 3/4) so src != dst and FD_CLOEXEC clears cleanly.
-    let childRead = fcntl(p2c[0], F_DUPFD_CLOEXEC, 10)
-    let childWrite = fcntl(c2p[1], F_DUPFD_CLOEXEC, 10)
-    close(p2c[0])
-    close(c2p[1])
-    _ = fcntl(p2c[1], F_SETFD, FD_CLOEXEC)
-    _ = fcntl(c2p[0], F_SETFD, FD_CLOEXEC)
-    guard childRead >= 0, childWrite >= 0 else {
-        close(p2c[1]); close(c2p[0])
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-    }
-
-    var fa: posix_spawn_file_actions_t?
-    posix_spawn_file_actions_init(&fa)
-    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
-    posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
-    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
-    posix_spawn_file_actions_adddup2(&fa, childRead, 3)
-    posix_spawn_file_actions_adddup2(&fa, childWrite, 4)
-
-    var attr: posix_spawnattr_t?
-    posix_spawnattr_init(&attr)
-    // This ignores some signals, which Chrome would inherit.
-    var signals = sigset_t()
-    sigemptyset(&signals)
-    for number in [SIGTERM, SIGINT, SIGPIPE] { sigaddset(&signals, number) }
-    posix_spawnattr_setsigdefault(&attr, &signals)
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF))
-
-    let argvStrings = [
-        executable,
-        "--user-data-dir=\(profileDir)",
-        "--headless=new",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-default-apps",
-        "--disable-sync",
-        "--disable-background-timer-throttling",
-        "--disable-backgrounding-occluded-windows",
-        "--disable-renderer-backgrounding",
-        "--remote-debugging-pipe",
-    ]
-    var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
-    var envp: [UnsafeMutablePointer<CChar>?] = sanitizedEnvironment().map { strdup("\($0.key)=\($0.value)") } + [nil]
-
-    var pid: pid_t = 0
-    let rc = posix_spawn(&pid, executable, &fa, &attr, &argv, &envp)
-    for ptr in argv { free(ptr) }
-    for ptr in envp { free(ptr) }
-    posix_spawn_file_actions_destroy(&fa)
-    posix_spawnattr_destroy(&attr)
-    close(childRead)
-    close(childWrite)
-
-    guard rc == 0 else {
-        close(p2c[1]); close(c2p[0])
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(rc))
-    }
-    return (pid, p2c[1], c2p[0])
+/// A browser that's running, with our extension in it.
+protocol Bridge: AnyObject {
+    /// Loads the extension and waits for it. Returns what went wrong, if anything did.
+    func connect(extension path: String) -> String?
+    /// Passes a request on, and writes the answer when there is one.
+    func invoke(_ request: String, id: Any)
+    func lock()
+    func close()
 }
 
-final class CDPPipe {
-    private let writePipe: Int32
-    private let readPipe: Int32
-    private let lock = NSLock()
-    private let writeLock = NSLock()
-    private var nextID = 1
-    private var waiters: [Int: ([String: Any]?) -> Void] = [:]
-    private var closed = false
-    private let workerReadySem = DispatchSemaphore(value: 0)
-    private var workerSessionID: String?
-    private var workerTargetID: String?
-    private var attaching = false
-    private var startupSignaled = false
+let lockExpression = #"globalThis.__rtBridgeHandle({"id":0,"action":"lock"})"#
 
-    init(writePipe: Int32, readPipe: Int32) {
-        self.writePipe = writePipe
-        self.readPipe = readPipe
+func bridgeExpression(_ request: String) -> String { "globalThis.__rtBridgeHandle(\(escapeJSLineSeparators(request)))" }
+
+func replyError(_ id: Any, _ message: String) { emitLine(["id": id, "ok": false, "error": message]) }
+
+func emitReply(_ text: String?, id: Any) {
+    guard let data = text?.data(using: .utf8), data.count <= maxFrameBytes, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
+        return replyError(id, "The browser didn’t answer.")
     }
-
-    func start() {
-        Thread.detachNewThread { self.readLoop() }
-    }
-
-    func closePipes() {
-        lock.lock()
-        if closed {
-            lock.unlock()
-            return
-        }
-        closed = true
-        let pending = waiters
-        waiters.removeAll()
-        workerSessionID = nil
-        workerTargetID = nil
-        let needSignal = !startupSignaled
-        startupSignaled = true
-        lock.unlock()
-
-        writeLock.lock()
-        close(writePipe)
-        close(readPipe)
-        writeLock.unlock()
-
-        for cb in pending.values { cb(nil) }
-        if needSignal { workerReadySem.signal() }
-    }
-
-    func currentSessionID() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return workerSessionID
-    }
-
-    func send(method: String, params: [String: Any] = [:], sessionId: String? = nil, completion: @escaping ([String: Any]?) -> Void) {
-        lock.lock()
-        if closed {
-            lock.unlock()
-            completion(nil)
-            return
-        }
-        let id = nextID
-        nextID += 1
-        waiters[id] = completion
-        lock.unlock()
-
-        var payload: [String: Any] = ["id": id, "method": method, "params": params]
-        if let sessionId { payload["sessionId"] = sessionId }
-        guard var data = try? JSONSerialization.data(withJSONObject: payload) else {
-            lock.lock()
-            waiters.removeValue(forKey: id)
-            lock.unlock()
-            completion(nil)
-            return
-        }
-        data.append(0)
-
-        writeLock.lock()
-        let ok = writeExact(fd: writePipe, data: data)
-        writeLock.unlock()
-        if !ok {
-            lock.lock()
-            waiters.removeValue(forKey: id)
-            lock.unlock()
-            completion(nil)
-        }
-    }
-
-    func sendSync(method: String, params: [String: Any] = [:], sessionId: String? = nil, timeout: TimeInterval = 10) -> [String: Any]? {
-        let sem = DispatchSemaphore(value: 0)
-        var result: [String: Any]?
-        var assignedID: Int?
-        sendWithID(method: method, params: params, sessionId: sessionId, onID: { assignedID = $0 }) { msg in
-            result = msg
-            sem.signal()
-        }
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            if let assignedID {
-                lock.lock()
-                waiters.removeValue(forKey: assignedID)
-                lock.unlock()
-            }
-            return nil
-        }
-        return result
-    }
-
-    private func sendWithID(method: String, params: [String: Any], sessionId: String?, onID: (Int) -> Void, completion: @escaping ([String: Any]?) -> Void) {
-        lock.lock()
-        if closed {
-            lock.unlock()
-            completion(nil)
-            return
-        }
-        let id = nextID
-        nextID += 1
-        waiters[id] = completion
-        lock.unlock()
-        onID(id)
-
-        var payload: [String: Any] = ["id": id, "method": method, "params": params]
-        if let sessionId { payload["sessionId"] = sessionId }
-        guard var data = try? JSONSerialization.data(withJSONObject: payload) else {
-            lock.lock()
-            waiters.removeValue(forKey: id)
-            lock.unlock()
-            completion(nil)
-            return
-        }
-        data.append(0)
-
-        writeLock.lock()
-        let ok = writeExact(fd: writePipe, data: data)
-        writeLock.unlock()
-        if !ok {
-            lock.lock()
-            waiters.removeValue(forKey: id)
-            lock.unlock()
-            completion(nil)
-        }
-    }
-
-    private func readLoop() {
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 65536)
-        while true {
-            let n = Darwin.read(readPipe, &chunk, chunk.count)
-            if n < 0 && errno == EINTR { continue }
-            if n <= 0 { break }
-            buffer.append(chunk, count: n)
-            while let nul = buffer.firstIndex(of: 0) {
-                let frame = buffer.subdata(in: 0..<nul)
-                buffer.removeSubrange(0...nul)
-                if frame.count > maxFrameBytes {
-                    closePipes()
-                    return
-                }
-                if frame.isEmpty { continue }
-                guard let msg = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else { continue }
-                handle(msg)
-            }
-            if buffer.count > maxFrameBytes {
-                closePipes()
-                return
-            }
-        }
-        closePipes()
-    }
-
-    private func handle(_ msg: [String: Any]) {
-        if let id = msg["id"] as? Int {
-            lock.lock()
-            let cb = waiters.removeValue(forKey: id)
-            lock.unlock()
-            cb?(msg)
-            return
-        }
-        guard let method = msg["method"] as? String else { return }
-        let params = msg["params"] as? [String: Any] ?? [:]
-
-        if method == "Runtime.bindingCalled",
-           let name = params["name"] as? String, name == bridgePushBinding,
-           let sessionId = msg["sessionId"] as? String,
-           let payloadStr = params["payload"] as? String,
-           payloadStr.utf8.count <= maxEventBytes,
-           sessionId == currentSessionID(),
-           let data = payloadStr.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let event = obj["event"] as? String,
-           event == "state" || event == "oneTimeCodeAvailable" {
-            emitRawLine(data)
-            return
-        }
-
-        if method == "Target.targetCreated",
-           let targetInfo = params["targetInfo"] as? [String: Any],
-           let type = targetInfo["type"] as? String, type == "service_worker",
-           let url = targetInfo["url"] as? String, url.hasPrefix(appleOrigin),
-           let targetId = targetInfo["targetId"] as? String {
-            DispatchQueue.global(qos: .userInitiated).async {
-                _ = self.attachWorker(targetId: targetId)
-            }
-            return
-        }
-
-        if method == "Target.detachedFromTarget",
-           let detachedSession = params["sessionId"] as? String {
-            lock.lock()
-            if workerSessionID == detachedSession {
-                workerSessionID = nil
-                workerTargetID = nil
-            }
-            lock.unlock()
-            return
-        }
-    }
-
-    func attachWorker(targetId: String) -> Bool {
-        lock.lock()
-        if closed || attaching {
-            lock.unlock()
-            return false
-        }
-        if workerTargetID == targetId && workerSessionID != nil {
-            lock.unlock()
-            return true
-        }
-        attaching = true
-        lock.unlock()
-
-        defer {
-            lock.lock()
-            attaching = false
-            lock.unlock()
-        }
-
-        guard let reply = sendSync(method: "Target.attachToTarget", params: ["targetId": targetId, "flatten": true], timeout: 5),
-              let result = reply["result"] as? [String: Any],
-              let sessionId = result["sessionId"] as? String else { return false }
-
-        // Headless Chrome's own extension worker — never a Radian webpage.
-        guard sendSync(method: "Runtime.enable", sessionId: sessionId, timeout: 5)?["error"] == nil,
-              sendSync(method: "Runtime.addBinding", params: ["name": bridgePushBinding], sessionId: sessionId, timeout: 5)?["error"] == nil else {
-            return false
-        }
-
-        var ready = false
-        for _ in 0..<50 {
-            if let eval = sendSync(
-                method: "Runtime.evaluate",
-                params: ["expression": "typeof globalThis.__rtBridgeHandle === 'function'", "returnByValue": true],
-                sessionId: sessionId,
-                timeout: 2
-            ),
-               let res = eval["result"] as? [String: Any],
-               let remote = res["result"] as? [String: Any],
-               (remote["value"] as? Bool) == true {
-                ready = true
-                break
-            }
-            usleep(100_000)
-        }
-        guard ready else { return false }
-
-        lock.lock()
-        workerTargetID = targetId
-        workerSessionID = sessionId
-        let needSignal = !startupSignaled
-        startupSignaled = true
-        lock.unlock()
-        if needSignal { workerReadySem.signal() }
-        return true
-    }
-
-    func discoverAndAttachWorker(timeout: TimeInterval = 12) -> Bool {
-        _ = sendSync(method: "Target.setDiscoverTargets", params: ["discover": true], timeout: 5)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if currentSessionID() != nil { return true }
-            if let reply = sendSync(method: "Target.getTargets", timeout: 3),
-               let result = reply["result"] as? [String: Any],
-               let infos = result["targetInfos"] as? [[String: Any]] {
-                for info in infos {
-                    if (info["type"] as? String) == "service_worker",
-                       let url = info["url"] as? String, url.hasPrefix(appleOrigin),
-                       let targetId = info["targetId"] as? String,
-                       attachWorker(targetId: targetId) {
-                        return true
-                    }
-                }
-            }
-            if workerReadySem.wait(timeout: .now() + 0.15) == .success {
-                return currentSessionID() != nil
-            }
-        }
-        return currentSessionID() != nil
-    }
-
-    func invokeBridge(_ requestLine: Data, requestID: Any?, timeout: TimeInterval = 75) {
-        let replyError = { (message: String) in
-            guard let requestID else { return }
-            emitLine(["id": requestID, "ok": false, "error": message])
-        }
-        guard let sessionId = currentSessionID() ?? (discoverAndAttachWorker(timeout: 3) ? currentSessionID() : nil) else {
-            return replyError("Passwords bridge worker isn’t ready.")
-        }
-        guard let rawText = String(data: requestLine, encoding: .utf8) else {
-            return replyError("Invalid request encoding.")
-        }
-        let expr = "globalThis.__rtBridgeHandle(\(escapeJSLineSeparators(rawText)))"
-        send(
-            method: "Runtime.evaluate",
-            params: ["expression": expr, "awaitPromise": true, "returnByValue": true],
-            sessionId: sessionId
-        ) { reply in
-            guard let reply else { return replyError("Chrome bridge disconnected.") }
-            if reply["error"] != nil { return replyError("Chrome bridge error.") }
-            guard let result = reply["result"] as? [String: Any],
-                  result["exceptionDetails"] == nil,
-                  let remote = result["result"] as? [String: Any],
-                  let jsonText = remote["value"] as? String,
-                  let data = jsonText.data(using: .utf8),
-                  data.count <= maxFrameBytes,
-                  (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) != nil else {
-                return replyError("Invalid bridge response.")
-            }
-            emitRawLine(data)
-        }
-    }
+    emitRawLine(data)
 }
 
-// MARK: Bridge Supervisor
+func emitEvent(_ text: String) {
+    guard let data = text.data(using: .utf8), data.count <= maxEventBytes,
+          let event = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["event"] as? String,
+          event == "state" || event == "oneTimeCodeAvailable" else { return }
+    emitRawLine(data)
+}
+
+/// Writes the extension, which is a little different for each kind of browser, and makes the profile.
+/// A profile keeps a copy of the extension, so it starts over when that has changed.
+func prepare(_ browser: Browser, stateDir: String) throws -> (extension: String, profile: String) {
+    let folder = stateDir + "/extension", profiles = stateDir + "/profiles", profile = profiles + "/" + browser.id
+    var files = ["background.js": embedded("__background_js"), "apple.js": embedded("__apple_js")]
+    if browser.isFirefox {
+        files["manifest.json"] = embedded("__firefox_json")
+        files["background.html"] = Data("<!doctype html><meta charset=utf-8><script type=module src=background.js></script>".utf8)
+    } else {
+        files["manifest.json"] = embedded("__manifest_json")
+    }
+    var hasher = SHA256()
+    for name in files.keys.sorted() { hasher.update(data: files[name]!) }
+    let hash = Data(hasher.finalize().map { String(format: "%02x", $0) }.joined().utf8), hashFile = profile + "/radiantweaks-extension"
+
+    let fm = FileManager.default
+    try ensurePrivateDir(stateDir)
+    try? fm.removeItem(atPath: folder)
+    try ensurePrivateDir(folder)
+    for (name, data) in files { try atomicPrivateWrite(data, to: folder + "/" + name) }
+    try ensurePrivateDir(profiles)
+    for each in try fm.contentsOfDirectory(atPath: profiles) where each != browser.id { try? fm.removeItem(atPath: profiles + "/" + each) }
+    if fm.contents(atPath: hashFile) != hash { try? fm.removeItem(atPath: profile) }
+    try ensurePrivateDir(profile)
+    try atomicPrivateWrite(hash, to: hashFile)
+    if browser.isFirefox {
+        try atomicPrivateWrite(firefoxPreferences(), to: profile + "/user.js")
+    } else {
+        // Only Chrome and Edge look where macOS puts this.
+        try ensurePrivateDir(profile + "/NativeMessagingHosts")
+        let host: [String: Any] = ["name": "com.apple.passwordmanager", "description": "PasswordManagerBrowserExtensionHelper", "path": appleHelper,
+                                   "type": "stdio", "allowed_origins": ["chrome-extension://\(chromiumID)/"]]
+        try atomicPrivateWrite(JSONSerialization.data(withJSONObject: host), to: profile + "/NativeMessagingHosts/com.apple.passwordmanager.json")
+    }
+    return (folder, profile)
+}
+
+/// Stops the browser if this is gone without having done so. Not every browser notices by itself.
+func guardBrowser(pid: pid_t, profile: String) {
+    let guardian = Process(), alive = Pipe()
+    guardian.executableURL = Bundle.main.executableURL
+    guardian.arguments = ["--guard", String(pid), profile]
+    guardian.standardInput = alive.fileHandleForReading
+    guardian.standardOutput = FileHandle.nullDevice
+    try? guardian.run()
+    lifeline = alive.fileHandleForWriting
+}
+var lifeline: FileHandle?
 
 func runSupervisor(stateDir: String) -> Never {
     standAlone()
@@ -619,144 +276,97 @@ func runSupervisor(stateDir: String) -> Never {
         emitLine(["error": "Invalid Passwords state directory."])
         exit(1)
     }
+    let pidFile = stateDir + "/browser.pid", copy = stateDir + "/Browser.app"
 
-    guard let chromeApp = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeBundleID) else {
-        emitLine(["missing": "chrome"])
-        exit(1)
-    }
-    let chromeExe = chromeApp.appendingPathComponent("Contents/MacOS/Google Chrome").path
-    let fm = FileManager.default
-    guard fm.isExecutableFile(atPath: chromeExe) else {
-        emitLine(["missing": "chrome"])
-        exit(1)
-    }
-    guard isValidChromeApp(chromeApp) else {
-        emitLine(["error": "Google Chrome failed code signature verification."])
-        exit(1)
-    }
-
-    let extDir = (stateDir as NSString).appendingPathComponent("extension")
-    let profileDir = (stateDir as NSString).appendingPathComponent("chrome")
-    let pidFile = (stateDir as NSString).appendingPathComponent("chrome.pid")
-    let hashFile = (stateDir as NSString).appendingPathComponent(".extension-hash")
-
-    let manifestData = embedded("__manifest_json")
-    let backgroundData = embedded("__background_js")
-    let appleData = embedded("__apple_js")
-    var hasher = SHA256()
-    hasher.update(data: manifestData)
-    hasher.update(data: backgroundData)
-    hasher.update(data: appleData)
-    let bundleHash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-
-    do {
-        try ensurePrivateDir(stateDir)
-        try ensurePrivateDir(extDir)
-        // Wipe Chrome's cached Service Worker profile whenever the embedded extension bytes change
-        // so Chrome never runs a stale background.js lacking __rtBridgeHandle.
-        let existingHash = (try? String(contentsOfFile: hashFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if existingHash != bundleHash {
-            try? fm.removeItem(atPath: profileDir)
-        }
-        try ensurePrivateDir(profileDir)
-        // Remove legacy socket/token/native-host artifacts from earlier builds.
-        try? fm.removeItem(atPath: (stateDir as NSString).appendingPathComponent("bridge.sock"))
-        try? fm.removeItem(atPath: (stateDir as NSString).appendingPathComponent("bridge.token"))
-        try? fm.removeItem(atPath: (profileDir as NSString).appendingPathComponent("NativeMessagingHosts/com.radiantweaks.passwords.json"))
-        try atomicPrivateWrite(manifestData, to: (extDir as NSString).appendingPathComponent("manifest.json"))
-        try atomicPrivateWrite(backgroundData, to: (extDir as NSString).appendingPathComponent("background.js"))
-        try atomicPrivateWrite(appleData, to: (extDir as NSString).appendingPathComponent("apple.js"))
-        try atomicPrivateWrite(Data((bundleHash + "\n").utf8), to: hashFile)
-    } catch {
-        emitLine(["error": "Couldn’t prepare Passwords bridge files: \(error.localizedDescription)"])
-        exit(1)
-    }
-
-    // Chrome can take seconds to notice that this is gone, so this never exits without stopping it, not even while it starts.
+    // A browser can take seconds to notice that this is gone, so this never exits without stopping it, not even while it starts.
     // The lock is held until it has started or stopped.
-    let shutdownLock = NSLock()
-    var shuttingDown = false
-    var running: (pid: pid_t, cdp: CDPPipe)?
+    let shutdown = NSLock()
+    var isStopping = false
+    var running: (pid: pid_t, bridge: Bridge)?
 
-    func stopChrome() {
-        shutdownLock.lock()
-        defer { shutdownLock.unlock() }
-        if shuttingDown { return }
-        shuttingDown = true
-        guard let (pid, cdp) = running else { return }
-        cdp.closePipes()
+    func stop() {
+        shutdown.lock()
+        defer { shutdown.unlock() }
+        guard let (pid, bridge) = running else { return }
+        running = nil
+        bridge.close()
         kill(pid, SIGTERM)
         for _ in 0..<20 {
-            var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid { break }
-            if kill(pid, 0) != 0 && errno == ESRCH { break }
+            if waitpid(pid, nil, WNOHANG) != 0 { break }
             usleep(50_000)
         }
         kill(pid, SIGKILL)
-        var status: Int32 = 0
-        _ = waitpid(pid, &status, 0)
-        try? fm.removeItem(atPath: pidFile)
+        waitpid(pid, nil, 0)
+        unlink(pidFile)
+    }
+    func quit() -> Never {
+        shutdown.lock()
+        isStopping = true
+        shutdown.unlock()
+        stop()
+        exit(0)
     }
 
-    signal(SIGTERM, SIG_IGN)
-    signal(SIGINT, SIG_IGN)
-    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    termSource.setEventHandler { stopChrome(); exit(0) }
-    termSource.resume()
-    let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    intSource.setEventHandler { stopChrome(); exit(0) }
-    intSource.resume()
+    var sources: [DispatchSourceSignal] = []
+    for number in [SIGTERM, SIGINT] {
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler { quit() }
+        source.resume()
+        sources.append(source)
+    }
 
-    stopStaleChrome(pidFile: pidFile, userDataDir: profileDir, chromeExe: chromeExe)
+    stopStaleBrowser(pidFile: pidFile, profilesDir: stateDir + "/profiles/")
 
-    shutdownLock.lock()
-    if shuttingDown { exit(0) }
-    let chrome: (pid: pid_t, writePipe: Int32, readPipe: Int32)
-    do {
-        chrome = try launchChrome(executable: chromeExe, profileDir: profileDir)
-    } catch {
-        emitLine(["error": "Couldn’t start Google Chrome: \(error.localizedDescription)"])
+    let browsers = installedBrowsers(except: copy)
+    if browsers.isEmpty {
+        emitLine(["missing": "browser"])
         exit(1)
     }
-    try? atomicPrivateWrite(Data("\(chrome.pid)\n".utf8), to: pidFile)
-
-    let cdp = CDPPipe(writePipe: chrome.writePipe, readPipe: chrome.readPipe)
-    cdp.start()
-    running = (chrome.pid, cdp)
-    shutdownLock.unlock()
-
-    let loadReply = cdp.sendSync(method: "Extensions.loadUnpacked", params: ["path": extDir], timeout: 10)
-    guard let loadResult = loadReply?["result"] as? [String: Any],
-          loadResult["id"] as? String == appleExtensionID else {
-        stopChrome()
-        let errorObj = loadReply?["error"] as? [String: Any]
-        let message = (errorObj?["message"] as? String) ?? "Chrome didn’t assign Apple’s extension ID."
-        emitLine(["error": message])
+    var problem = ""
+    for browser in browsers {
+        shutdown.lock()
+        if isStopping { shutdown.unlock(); dispatchMain() }
+        do {
+            let (folder, profile) = try prepare(browser, stateDir: stateDir)
+            let executable = try browser.copy(to: copy)
+            let (pid, bridge) = try browser.isFirefox ? launchFirefox(executable: executable, profileDir: profile)
+                                                      : launchChromium(executable: executable, profileDir: profile) as (pid_t, Bridge)
+            running = (pid, bridge)
+            shutdown.unlock()
+            try? atomicPrivateWrite(Data("\(pid)\n".utf8), to: pidFile)
+            guardBrowser(pid: pid, profile: profile)
+            guard let failure = bridge.connect(extension: folder) else { break }
+            problem = "\(browser.name) couldn’t be used: \(failure)"
+            stop()
+        } catch {
+            shutdown.unlock()
+            problem = "\(browser.name) couldn’t be used: \(error.localizedDescription)"
+        }
+    }
+    shutdown.lock()
+    guard let (pid, bridge) = running else {
+        shutdown.unlock()
+        emitLine(["error": problem])
         exit(1)
     }
-
-    guard cdp.discoverAndAttachWorker(timeout: 12) else {
-        stopChrome()
-        emitLine(["error": "Passwords bridge worker failed to start."])
-        exit(1)
-    }
-
+    shutdown.unlock()
     emitLine(["ready": true])
 
-    // Watch Chrome exit.
-    Thread.detachNewThread {
-        var status: Int32 = 0
-        while waitpid(chrome.pid, &status, 0) < 0 && errno == EINTR {}
-        shutdownLock.lock()
-        let expected = shuttingDown
-        shutdownLock.unlock()
-        if expected { return }
-        try? fm.removeItem(atPath: pidFile)
-        emitLine(["error": "Google Chrome closed."])
+    // The browser was closed, or it crashed.
+    let exited = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+    exited.setEventHandler {
+        shutdown.lock()
+        let isExpected = isStopping || running == nil
+        shutdown.unlock()
+        if isExpected { return }
+        unlink(pidFile)
+        emitLine(["error": "The browser that Passwords uses closed."])
         exit(1)
     }
+    exited.resume()
 
-    // Read newline-delimited JSON requests from Radian's anonymous stdin pipe.
+    // Requests from Radian, one line of JSON each.
     Thread.detachNewThread {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
@@ -765,49 +375,40 @@ func runSupervisor(stateDir: String) -> Never {
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
             buffer.append(chunk, count: n)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: 0..<nl)
-                buffer.removeSubrange(0...nl)
+            while let end = buffer.firstIndex(of: 0x0A) {
+                let line = buffer.subdata(in: 0..<end)
+                buffer.removeSubrange(0...end)
                 if line.isEmpty { continue }
-                if line.count > maxFrameBytes {
-                    emitLine(["ok": false, "error": "Request too large."])
-                    continue
-                }
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      let reqID = obj["id"],
-                      (reqID is Int || reqID is String),
-                      obj["action"] is String else {
+                guard line.count <= maxFrameBytes,
+                      let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      let id = request["id"], id is Int || id is String, request["action"] is String,
+                      let text = String(data: line, encoding: .utf8) else {
                     emitLine(["ok": false, "error": "Invalid request."])
                     continue
                 }
-                cdp.invokeBridge(line, requestID: reqID)
+                bridge.invoke(text, id: id)
             }
             if buffer.count > maxFrameBytes {
                 emitLine(["ok": false, "error": "Request too large."])
                 buffer.removeAll(keepingCapacity: false)
             }
         }
-        // Best-effort lock before shutting down Chrome.
-        if let sessionId = cdp.currentSessionID() {
-            _ = cdp.sendSync(
-                method: "Runtime.evaluate",
-                params: ["expression": "globalThis.__rtBridgeHandle({\"id\":0,\"action\":\"lock\"})", "awaitPromise": true, "returnByValue": true],
-                sessionId: sessionId,
-                timeout: 0.4
-            )
-        }
-        stopChrome()
-        exit(0)
+        bridge.lock()
+        quit()
     }
 
-    dispatchMain()
+    withExtendedLifetime((sources, exited)) { dispatchMain() }
 }
 
-// MARK: Entry Point
-
-let filtered = CommandLine.arguments.filter { $0 != "--alone" }
-guard filtered.count == 3, filtered[1] == "--bridge" else {
+let arguments = CommandLine.arguments.filter { $0 != "--alone" }
+switch (arguments.count, arguments.dropFirst().first) {
+case (3, "--bridge"):
+    runSupervisor(stateDir: arguments[2])
+case (4, "--guard"):
+    signal(SIGTERM, SIG_IGN)
+    _ = FileHandle.standardInput.readDataToEndOfFile()
+    if let pid = pid_t(arguments[2]) { stopBrowser(pid: pid, profile: arguments[3]) }
+default:
     fputs("usage: apple-passwords --bridge <state-dir>\n", stderr)
     exit(2)
 }
-runSupervisor(stateDir: filtered[2])

@@ -12,7 +12,7 @@ static NSString *const kZip = @"RadianTweaks.zip", *const kStaged = @"staged/Rad
 static NSArray<NSArray<NSString *> *> *files(void) {
     return @[ @[ @"RadianTweaks.dylib", @"RadianTweaks.dylib" ], @[ @"patches.json", @"patches.json" ],
               @[ @"radiantweaks", @"bin/radiantweaks" ], @[ @"radianpatch", @"bin/radianpatch" ],
-              @[ @"safari-passkey", @"bin/safari-passkey" ], @[ @"apple-passwords", @"bin/apple-passwords" ], @[ @"radian-libc.so", @"bin/radian-libc.so" ], @[ @"radian", @"bin/radian" ], @[ kInfo, kInfo ] ];
+              @[ @"safari-passkey", @"bin/safari-passkey" ], @[ @"radian-libc.so", @"bin/radian-libc.so" ], @[ @"radian", @"bin/radian" ], @[ kInfo, kInfo ] ];
 }
 
 NSDictionary *installedRelease(void) { return [NSDictionary dictionaryWithContentsOfFile:inHome(kInfo)]; }

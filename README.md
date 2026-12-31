@@ -65,11 +65,11 @@ Suggesting passkeys while you type in a field, and passkeys in a frame inside an
 
 ## Passwords
 
-Apple only lets browsers it has approved talk to its Passwords helper, and Radian isn't one yet. With **Passwords** on, RadianTweaks runs a headless copy of Google Chrome in the background with an extension under Apple's extension ID (`pejdijmoenmkgeppbflobdenhhabjlaj`), and bridges saved logins, verification codes, and password saves back to Radian over anonymous pipes.
+Apple only shares passwords with browsers it has approved, and Radian isn't one yet. With **Passwords** on, RadianTweaks asks through one that is: whichever of Chrome, Edge, Brave, Vivaldi, Helium, Chromium (ungoogled), Firefox, Zen, LibreWolf and Waterfox you have installed. It runs a copy of it without a window, with a profile of its own, so your own browser and its data aren't touched. The copy takes no space until that browser updates.
 
-It needs [Google Chrome](https://www.google.com/chrome/) installed, and uses its own separate profile in RadianTweaks' folder so your own Chrome data isn't touched. The autofill popover is drawn as a native AppKit panel outside the webpage.
+Click a login or verification code field and choose **Enable Password AutoFill**. macOS shows a 6-digit code, and you type it into Radian. That's once each time you open Radian. The browser starts then, and stops when Radian quits or you turn **Passwords** off. While it runs, it uses 200 to 500 MB of memory.
 
-When you focus a login or verification code field and choose **Unlock Apple Passwords…**, macOS shows a 6-digit pairing code once per session. Enter it in Radian to unlock autofill for that session.
+The menu isn't part of the page, so sites never see what's in it, and programs that use the `radian` command can't fill a password. They can read one you've filled in, like anything else on a page. Logins in private windows are never saved.
 
 ## Screen Time
 
@@ -143,6 +143,6 @@ The add-on runs inside your browser with everything Radian is allowed to do, lik
 
 ## License
 
-[MIT](LICENSE). The `radian` command is a changed copy of Ardia's, under the [Apache License 2.0](radian-cli/LICENSE). [Its readme](radian-cli/README.md) lists the changes and the other software in it.
+[MIT](LICENSE). The `radian` command is a changed copy of Ardia's, under the [Apache License 2.0](radian-cli/LICENSE). [Its readme](radian-cli/README.md) lists the changes and the other software in it. How **Passwords** pairs with Apple's helper comes from [iCloud Passwords for Firefox](https://github.com/au2001/icloud-passwords-firefox), also under the [Apache License 2.0](src/passwords/extension/LICENSE).
 
 The [Dooicons](https://dooicons.vercel.app/) Stroke icons are included under the [MIT license](src/dylib/Patches/IconPicker/LICENSE.txt).

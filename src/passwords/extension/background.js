@@ -1,14 +1,25 @@
-// Bridges Radian (via apple-passwords's anonymous CDP debugging pipe) to Apple's helper inside headless Chrome.
+// Passes requests from Radian, which apple-passwords brings here, to Apple's helper.
 
 import { AppleHelper, State, isAllowedOriginUrl, isValidTabId, isValidUsername, isValidPassword, isValidPin } from "./apple.js";
 
 const apple = new AppleHelper();
 
+// Chromium has a function for this that apple-passwords adds. In Firefox it asks for the next event instead.
+const events = [];
+let takeEvent;
 function pushEvent(message) {
-  if (typeof globalThis.__rtBridgePush !== "function") return;
-  try {
-    globalThis.__rtBridgePush(JSON.stringify(message));
-  } catch {}
+  const text = JSON.stringify(message);
+  if (typeof globalThis.__rtBridgePush === "function") {
+    try {
+      globalThis.__rtBridgePush(text);
+    } catch {}
+  } else if (takeEvent) {
+    takeEvent(text);
+    takeEvent = undefined;
+  } else {
+    events.push(text);
+    if (events.length > 32) events.shift();
+  }
 }
 
 apple.onStateChange = (state) => pushEvent({ event: "state", state });
@@ -120,6 +131,9 @@ async function handle(message) {
 }
 
 Object.defineProperty(globalThis, "__rtBridgeHandle", { value: handle });
+Object.defineProperty(globalThis, "__rtBridgeNext", {
+  value: () => (events.length ? events.shift() : new Promise((done) => { takeEvent = done; })),
+});
 chrome.runtime.onSuspend?.addListener(() => apple.cancelChallenge());
 chrome.alarms.create("keepalive", { periodInMinutes: 0.4 });
 // Keep Apple helper warm as soon as the service worker starts.

@@ -10,7 +10,7 @@
 | `src/dylib/Settings` | Adds the Tweaks page to the pages Radian draws |
 | `src/dylib/SafeMode`, `Updates`, `Test`, `DevTools` | What their names say |
 | `src/passkey` | Asks Safari for a passkey, for the Passkeys tweak |
-| `src/passwords` | Runs headless Chrome and bridges Apple Passwords for the Passwords tweak |
+| `src/passwords` | Runs a browser Apple has approved, without a window, to ask Apple Passwords for the Passwords tweak |
 | `src/radianpatch` | Puts the add-on into Radian, takes it out, and handles updates |
 | `get.sh`, `install.sh` | Install the latest release, or build and install this folder |
 | `radian-cli` | The `radian` command, a changed copy of Ardia's |
