@@ -219,10 +219,11 @@ static NSImage *PasswordsAppIcon(void) {
 - (BOOL)isFlipped { return YES; }
 @end
 
+static const CGFloat kPanelPadding = 5.0, kDividerSpace = 9.0;
+
 @interface RTPasswordsRowView : NSView
 @property (nonatomic, assign) NSInteger index;
 @property (nonatomic, assign) BOOL active;
-@property (nonatomic, assign) BOOL showTopDivider;
 @property (nonatomic, copy) void (^onHover)(NSInteger index, BOOL inside);
 @property (nonatomic, copy) void (^onClick)(NSInteger index);
 @end
@@ -272,15 +273,10 @@ static NSImage *PasswordsAppIcon(void) {
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    BOOL dark = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] == NSAppearanceNameDarkAqua;
-    if (self.active) {
-        [(dark ? [NSColor colorWithWhite:1.0 alpha:0.16] : [NSColor colorWithWhite:0.0 alpha:0.09]) setFill];
-        NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
-    }
-    if (self.showTopDivider) {
-        [(dark ? [NSColor colorWithWhite:1.0 alpha:0.14] : [NSColor colorWithWhite:0.0 alpha:0.08]) setFill];
-        NSRectFillUsingOperation(NSMakeRect(0, 0, NSWidth(self.bounds), 1.0), NSCompositingOperationSourceOver);
-    }
+    if (!self.active) return;
+    BOOL dark = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] == NSAppearanceNameDarkAqua;
+    [[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.12 : 0.07] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, kPanelPadding, 0) xRadius:9 yRadius:9] fill];
 }
 
 @end
@@ -504,18 +500,23 @@ static void RenderPanel(void) {
     CGFloat panelWidth = 286.0;
     CGFloat maxListHeight = 240.0;
     CGFloat headerHeight = sPanelShowHeader ? 28.0 : 0.0;
+    BOOL (^hasDivider)(NSUInteger) = ^BOOL(NSUInteger i) {
+        return (i > 0 || sPanelNote.length) && [@[ @"openPasswords", @"createPassword" ] containsObject:sPanelItems[i][@"kind"]];
+    };
 
     // Measure rows.
     NSMutableArray<NSNumber *> *rowHeights = [NSMutableArray arrayWithCapacity:sPanelItems.count];
-    CGFloat totalListHeight = 0;
+    CGFloat totalListHeight = kPanelPadding * (sPanelShowHeader ? 1 : 2);
     if (sPanelNote.length) {
         totalListHeight += 46.0;
     }
-    for (NSDictionary *item in sPanelItems) {
+    for (NSUInteger i = 0; i < sPanelItems.count; i++) {
+        NSDictionary *item = sPanelItems[i];
         NSString *kind = item[@"kind"];
         CGFloat h = 44.0;
-        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) h = 62.0;
-        else if ([kind isEqual:@"openPasswords"] || [kind isEqual:@"createPassword"]) h = [item[@"subtitle"] length] ? 48.0 : 36.0;
+        if (hasDivider(i)) totalListHeight += kDividerSpace;
+        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) h = 52.0;
+        else if ([kind isEqual:@"openPasswords"] || [kind isEqual:@"createPassword"]) h = [item[@"subtitle"] length] ? 46.0 : 32.0;
         [rowHeights addObject:@(h)];
         totalListHeight += h;
     }
@@ -536,24 +537,25 @@ static void RenderPanel(void) {
     effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     effect.state = NSVisualEffectStateActive;
     effect.wantsLayer = YES;
-    effect.layer.cornerRadius = 8.0;
+    effect.layer.cornerRadius = 14.0;
+    effect.layer.cornerCurve = kCACornerCurveContinuous;
     effect.layer.masksToBounds = YES;
     effect.layer.borderWidth = 1.0;
-    effect.layer.borderColor = (dark ? [NSColor colorWithWhite:1.0 alpha:0.16] : [NSColor colorWithWhite:0.0 alpha:0.18]).CGColor;
+    effect.layer.borderColor = (dark ? [NSColor colorWithWhite:1.0 alpha:0.14] : [NSColor colorWithWhite:0.0 alpha:0.12]).CGColor;
 
+    // The page would show through too much otherwise: gray over a white one, in dark mode.
     RTFlippedView *root = [[RTFlippedView alloc] initWithFrame:effect.bounds];
+    root.wantsLayer = YES;
+    root.layer.backgroundColor = (dark ? [NSColor colorWithWhite:0.13 alpha:0.86] : [NSColor colorWithWhite:1.0 alpha:0.7]).CGColor;
     [effect addSubview:root];
 
     CGFloat y = 0;
     if (sPanelShowHeader) {
         RTFlippedView *hdr = [[RTFlippedView alloc] initWithFrame:NSMakeRect(0, 0, panelWidth, headerHeight)];
-        hdr.wantsLayer = YES;
-        hdr.layer.backgroundColor = (dark ? [NSColor colorWithWhite:0.0 alpha:0.18] : [NSColor colorWithWhite:0.4 alpha:0.08]).CGColor;
         NSImageView *icon = [NSImageView imageViewWithImage:HeaderKeysImage()];
-        icon.frame = NSMakeRect(11, 5, 18, 18);
-        NSTextField *title = MakeLabel(@"iCloud Passwords", [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
-                                       dark ? [NSColor colorWithWhite:0.86 alpha:1.0] : [NSColor colorWithWhite:0.35 alpha:1.0], NO);
-        title.frame = NSMakeRect(34, 5, panelWidth - 44, 18);
+        icon.frame = NSMakeRect(13, 8, 16, 16);
+        NSTextField *title = MakeLabel(@"iCloud Passwords", [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSColor.secondaryLabelColor, NO);
+        title.frame = NSMakeRect(36, 8, panelWidth - 50, 16);
         [hdr addSubview:icon];
         [hdr addSubview:title];
         [root addSubview:hdr];
@@ -568,13 +570,13 @@ static void RenderPanel(void) {
     sScrollView = scroll;
 
     RTFlippedView *doc = [[RTFlippedView alloc] initWithFrame:NSMakeRect(0, 0, panelWidth, totalListHeight)];
-    CGFloat rowY = 0;
+    CGFloat rowY = sPanelShowHeader ? 0 : kPanelPadding;
     if (sPanelNote.length) {
         NSTextField *note = MakeLabel(sPanelNote, [NSFont systemFontOfSize:13 weight:NSFontWeightRegular],
                                       NSColor.secondaryLabelColor, YES);
-        note.frame = NSMakeRect(12, 8, panelWidth - 24, 34);
+        note.frame = NSMakeRect(14, rowY + 6, panelWidth - 28, 34);
         [doc addSubview:note];
-        rowY = 46.0;
+        rowY += 46.0;
     }
 
     sRowViews = [NSMutableArray arrayWithCapacity:sPanelItems.count];
@@ -582,10 +584,15 @@ static void RenderPanel(void) {
         NSDictionary *item = sPanelItems[i];
         NSString *kind = item[@"kind"];
         CGFloat h = rowHeights[i].doubleValue;
+        if (hasDivider(i)) {
+            NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(14, rowY + 4, panelWidth - 28, 1)];
+            divider.boxType = NSBoxSeparator;
+            [doc addSubview:divider];
+            rowY += kDividerSpace;
+        }
         RTPasswordsRowView *row = [[RTPasswordsRowView alloc] initWithFrame:NSMakeRect(0, rowY, panelWidth, h)];
         row.index = (NSInteger)i;
         row.active = ((NSInteger)i == sSelectedIndex);
-        row.showTopDivider = (i > 0 || sPanelShowHeader || sPanelNote.length > 0);
         row.onHover = ^(NSInteger idx, BOOL inside) {
             if (menuGen != sMenuGen || sPanelPage != boundPage || ![sPanelFieldId isEqual:boundFieldId]) return;
             if (inside && ![kind isEqual:@"busy"]) {
@@ -606,32 +613,32 @@ static void RenderPanel(void) {
             NSImage *appIcon = PasswordsAppIcon();
             if (appIcon) {
                 NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
-                iv.frame = NSMakeRect(11, 12, 38, 38);
+                iv.frame = NSMakeRect(12, 8, 36, 36);
                 [row addSubview:iv];
             }
             if ([kind isEqual:@"busy"]) {
-                NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(panelWidth - 28, 23, 16, 16)];
+                NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(panelWidth - 32, 18, 16, 16)];
                 spinner.style = NSProgressIndicatorStyleSpinning;
                 spinner.controlSize = NSControlSizeSmall;
                 [spinner startAnimation:nil];
                 [row addSubview:spinner];
             }
-            textX = 60.0;
+            textX = 56.0;
             NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-            CGFloat textWidth = panelWidth - textX - ([kind isEqual:@"busy"] ? 36 : 12);
-            t.frame = NSMakeRect(textX, 9, textWidth, 18);
-            NSTextField *sub = MakeLabel(item[@"subtitle"], [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, YES);
-            sub.frame = NSMakeRect(textX, 28, textWidth, 30);
+            CGFloat textWidth = panelWidth - textX - ([kind isEqual:@"busy"] ? 38 : 14);
+            t.frame = NSMakeRect(textX, 8, textWidth, 18);
+            NSTextField *sub = MakeLabel(item[@"subtitle"], [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, NO);
+            sub.frame = NSMakeRect(textX, 27, textWidth, 16);
             [row addSubview:t];
             [row addSubview:sub];
         } else if ([kind isEqual:@"createPassword"]) {
             NSImage *appIcon = PasswordsAppIcon();
             if (appIcon) {
                 NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
-                iv.frame = NSMakeRect(12, (h - 20) / 2.0, 20, 20);
+                iv.frame = NSMakeRect(14, (h - 20) / 2.0, 20, 20);
                 [row addSubview:iv];
             }
-            textX = 40.0;
+            textX = 42.0;
             NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
             t.frame = NSMakeRect(textX, (h - 18) / 2.0, panelWidth - textX - 12, 18);
             [row addSubview:t];
@@ -639,21 +646,21 @@ static void RenderPanel(void) {
             NSString *subtitle = item[@"subtitle"];
             if (subtitle.length) {
                 NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-                t.frame = NSMakeRect(12, 7, panelWidth - 24, 18);
+                t.frame = NSMakeRect(14, 5, panelWidth - 28, 18);
                 NSTextField *sub = MakeLabel(subtitle, [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, NO);
-                sub.frame = NSMakeRect(12, 26, panelWidth - 24, 16);
+                sub.frame = NSMakeRect(14, 24, panelWidth - 28, 16);
                 [row addSubview:t];
                 [row addSubview:sub];
             } else {
                 NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-                t.frame = NSMakeRect(12, (h - 18) / 2.0, panelWidth - 24, 18);
+                t.frame = NSMakeRect(14, (h - 18) / 2.0, panelWidth - 28, 18);
                 [row addSubview:t];
             }
         } else {
             NSImageView *iv = [NSImageView imageViewWithImage:VerticalKeyImage()];
-            iv.frame = NSMakeRect(12, (h - 22) / 2.0, 12, 22);
+            iv.frame = NSMakeRect(15, (h - 22) / 2.0, 12, 22);
             iv.contentTintColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.78 : 0.6];
-            textX = 34.0;
+            textX = 36.0;
             BOOL emptyTitle = [item[@"emptyTitle"] boolValue];
             NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular],
                                        emptyTitle ? [NSColor.labelColor colorWithAlphaComponent:0.38] : NSColor.labelColor, NO);
@@ -784,7 +791,7 @@ static void ShowBusyPanel(void) {
     sPanelItems = @[ @{
         @"kind" : @"busy",
         @"title" : @"Connecting to Passwords…",
-        @"subtitle" : @"The first time takes a little longer.",
+        @"subtitle" : @"This can take a few seconds.",
     } ];
     sPanelNote = nil;
     sPanelShowHeader = NO;
@@ -797,7 +804,7 @@ static void ShowLockedPanel(void) {
     sPanelItems = @[ @{
         @"kind" : @"unlock",
         @"title" : @"Enable Password AutoFill",
-        @"subtitle" : @"Click here to allow iCloud Passwords to AutoFill your passwords.",
+        @"subtitle" : @"Fill in logins from iCloud.",
     } ];
     sPanelNote = nil;
     sPanelShowHeader = NO;
