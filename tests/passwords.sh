@@ -146,7 +146,6 @@ if events['loaded'].wait(25):
     # Return unlocks, but one from a program doesn't fill, because the program could then read the password
     press_return()
     time.sleep(1.2)
-    rcli('press', 'ArrowDown')
     rcli('press', 'Enter')
     time.sleep(0.5)
     stolen = json.loads(rcli('--json', 'eval', 'document.getElementById("pw").value').stdout)['data']['result']
@@ -162,7 +161,6 @@ if events['loaded'].wait(25):
     # Two-step login fills only username
     rcli('click', '#email')
     time.sleep(0.3)
-    rcli('press', 'ArrowDown')
     press_return()
     time.sleep(0.6)
     email_val = json.loads(rcli('--json', 'eval', 'document.getElementById("email").value').stdout)['data']['result']

@@ -1,3 +1,4 @@
+#import "Patches/Passwords/Menu.h"
 #import "StdPatch/Web.h"
 #import "StdPatch/CEF.h"
 #import "RadianTweaks-Swift.h"
@@ -8,7 +9,7 @@
 #import <sys/xattr.h>
 
 // Fills logins from Apple Passwords. Apple only answers browsers it has approved, so apple-passwords (src/passwords) runs
-// one you have, without a window, and asks through that. The menu is a panel of our own, so pages never see what's in it.
+// one you have, without a window, and asks through that. The menu is over the page, not in it, so pages never see what's in it.
 
 enum {
     kMaxPageMessageLength = 65536,
@@ -57,7 +58,7 @@ static NSString *Helper(void) {
     }
     return path;
 }
-static BOOL Available(void) { return RTHasWebPages(); }
+static BOOL Available(void) { return RTHasWebPages() && RTPasswordsMenu.available; }
 
 static BOOL IsAllowedState(NSString *state) {
     return [@[ @"disconnected", @"needs_pin", @"unlocked", @"no_helper" ] containsObject:state ?: @""];
@@ -141,59 +142,6 @@ static void SetState(NSString *next) {
 
 #pragma mark Native Autofill Panel
 
-static NSImage *VerticalKeyImage(void) {
-    static NSImage *img;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        img = [NSImage imageWithSize:NSMakeSize(12, 22) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-            [NSColor.labelColor setStroke];
-            NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(2.0, 1.5, 8.0, 8.0)];
-            ring.lineWidth = 1.6;
-            [ring stroke];
-            NSBezierPath *stem = [NSBezierPath bezierPath];
-            stem.lineWidth = 1.6;
-            stem.lineCapStyle = NSLineCapStyleRound;
-            [stem moveToPoint:NSMakePoint(6.0, 9.5)];
-            [stem lineToPoint:NSMakePoint(6.0, 20.0)];
-            [stem moveToPoint:NSMakePoint(6.0, 14.5)];
-            [stem lineToPoint:NSMakePoint(9.5, 14.5)];
-            [stem moveToPoint:NSMakePoint(6.0, 18.0)];
-            [stem lineToPoint:NSMakePoint(8.8, 18.0)];
-            [stem stroke];
-            return YES;
-        }];
-        [img setTemplate:YES];
-    });
-    return img;
-}
-
-static NSImage *HeaderKeysImage(void) {
-    static NSImage *img;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        img = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-            CGFloat xs[3] = { 4.2, 9.0, 13.8 };
-            for (int i = 0; i < 3; i++) {
-                [[NSColor.labelColor colorWithAlphaComponent:0.75 + i * 0.12] setStroke];
-                NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(xs[i] - 1.9, 2.2, 3.8, 3.8)];
-                ring.lineWidth = 1.25;
-                [ring stroke];
-                NSBezierPath *stem = [NSBezierPath bezierPath];
-                stem.lineWidth = 1.25;
-                stem.lineCapStyle = NSLineCapStyleRound;
-                [stem moveToPoint:NSMakePoint(xs[i], 6.0)];
-                [stem lineToPoint:NSMakePoint(xs[i], 15.2)];
-                [stem moveToPoint:NSMakePoint(xs[i], 11.4 + (i == 1 ? 0.8 : 0.0))];
-                [stem lineToPoint:NSMakePoint(xs[i] + 1.4, 11.4 + (i == 1 ? 0.8 : 0.0))];
-                [stem stroke];
-            }
-            return YES;
-        }];
-        [img setTemplate:YES];
-    });
-    return img;
-}
-
 static NSImage *PasswordsAppIcon(void) {
     static NSImage *img;
     static dispatch_once_t once;
@@ -206,82 +154,7 @@ static NSImage *PasswordsAppIcon(void) {
     return img;
 }
 
-@interface RTPasswordsPanel : NSPanel
-@end
-@implementation RTPasswordsPanel
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
-@end
-
-@interface RTFlippedView : NSView
-@end
-@implementation RTFlippedView
-- (BOOL)isFlipped { return YES; }
-@end
-
-static const CGFloat kPanelPadding = 5.0, kDividerSpace = 9.0;
-
-@interface RTPasswordsRowView : NSView
-@property (nonatomic, assign) NSInteger index;
-@property (nonatomic, assign) BOOL active;
-@property (nonatomic, copy) void (^onHover)(NSInteger index, BOOL inside);
-@property (nonatomic, copy) void (^onClick)(NSInteger index);
-@end
-
-@implementation RTPasswordsRowView {
-    NSTrackingArea *_tracking;
-}
-
-- (BOOL)isFlipped { return YES; }
-
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-
-- (NSView *)hitTest:(NSPoint)point {
-    if (self.hidden || self.alphaValue <= 0.01) return nil;
-    return NSPointInRect(point, self.frame) ? self : nil;
-}
-
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (_tracking) [self removeTrackingArea:_tracking];
-    _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
-                                             options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-                                               owner:self
-                                            userInfo:nil];
-    [self addTrackingArea:_tracking];
-}
-
-- (void)setActive:(BOOL)active {
-    if (_active == active) return;
-    _active = active;
-    [self setNeedsDisplay:YES];
-}
-
-- (void)mouseEntered:(NSEvent *)event {
-    if (self.onHover) self.onHover(self.index, YES);
-}
-
-- (void)mouseExited:(NSEvent *)event {
-    if (self.onHover) self.onHover(self.index, NO);
-}
-
-- (void)mouseDown:(NSEvent *)event {}
-
-- (void)mouseUp:(NSEvent *)event {
-    if (!NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.visibleRect)) return;
-    if (self.onClick) self.onClick(self.index);
-}
-
-- (void)drawRect:(NSRect)dirtyRect {
-    if (!self.active) return;
-    BOOL dark = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] == NSAppearanceNameDarkAqua;
-    [[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.12 : 0.07] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, kPanelPadding, 0) xRadius:9 yRadius:9] fill];
-}
-
-@end
-
-static RTPasswordsPanel *sPanel;
+static RTPasswordsMenu *sMenu;
 static __weak RTWebPage *sPanelPage;
 static __weak NSWindow *sPanelHostWindow;
 static NSString *sPanelFieldId;
@@ -299,13 +172,8 @@ static NSSize sPanelViewport;
 static NSArray<NSDictionary *> *sAllLogins = @[];
 static NSArray<NSDictionary *> *sAllOtps = @[];
 static NSArray<NSDictionary *> *sPanelItems = @[];
-static NSString *sPanelNote;
-static BOOL sPanelShowHeader;
 static NSInteger sSelectedIndex = -1;
 static NSUInteger sQueryGen;
-static NSUInteger sMenuGen;
-static NSMutableArray<RTPasswordsRowView *> *sRowViews;
-static NSScrollView *sScrollView;
 
 static __weak RTWebPage *sUnlockPage;
 static NSString *sUnlockFieldId;
@@ -317,31 +185,17 @@ static void ClearPendingUnlock(void) {
 
 static void SendPanelState(void) {
     if (!sPanelPage) return;
-    BOOL open = sPanel != nil && sPanel.visible && sPanelItems.count > 0;
+    BOOL open = sMenu != nil;
     [sPanelPage send:@"__panel" detail:@{ @"open" : @(open), @"hasSelection" : @(open && sSelectedIndex >= 0 && (NSUInteger)sSelectedIndex < sPanelItems.count) }];
 }
 
 static void DismissPanel(BOOL notifyPage) {
     sQueryGen++;
-    sMenuGen++;
     RTWebPage *prevPage = sPanelPage;
-    BOOL wasOpen = sPanel != nil && sPanel.visible;
-    if (sPanel) {
-        sPanel.ignoresMouseEvents = YES;
-        NSUInteger closing = sMenuGen;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0.12;
-            sPanel.animator.alphaValue = 0;
-        } completionHandler:^{
-            if (closing != sMenuGen || sPanelItems.count) return;
-            if (sPanel.parentWindow) [sPanel.parentWindow removeChildWindow:sPanel];
-            [sPanel orderOut:nil];
-        }];
-    }
+    BOOL wasOpen = sMenu != nil;
+    [sMenu close];
+    sMenu = nil;
     sPanelItems = @[];
-    sPanelNote = nil;
-    sRowViews = nil;
-    sScrollView = nil;
     sSelectedIndex = -1;
     sPanelLoading = NO;
     sPanelHostWindow = nil;
@@ -354,13 +208,8 @@ static void DismissPanel(BOOL notifyPage) {
     sPanelExpectedOrigin = nil;
 }
 
-static void UpdateRowHighlight(BOOL scrollToVisible) {
-    for (RTPasswordsRowView *row in sRowViews) {
-        row.active = (row.index == sSelectedIndex);
-        if (row.active && scrollToVisible && sScrollView) {
-            [row scrollRectToVisible:row.bounds];
-        }
-    }
+static void Select(NSInteger index) {
+    sMenu.selected = sSelectedIndex = index;
     SendPanelState();
 }
 
@@ -392,318 +241,24 @@ static NSArray<NSString *> *DisplayDomains(NSArray<NSDictionary *> *entries, NSS
     return clean;
 }
 
-static NSTextField *MakeLabel(NSString *text, NSFont *font, NSColor *color, BOOL wrap) {
-    NSTextField *label = [NSTextField labelWithString:text ?: @""];
-    label.font = font;
-    label.textColor = color;
-    label.lineBreakMode = wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
-    label.maximumNumberOfLines = wrap ? 3 : 1;
-    label.selectable = NO;
-    return label;
-}
-
 static void ActivateItemAtIndex(NSInteger index);
 
 static BOOL IsEligibleHostWindow(NSWindow *window) {
     return window && window.visible && !window.miniaturized && window.isKeyWindow && !window.attachedSheet && NSApp.active;
 }
 
-static NSScreen *ScreenForAnchor(NSPoint anchor, NSRect fallbackRect, NSWindow *hostWindow) {
-    for (NSScreen *screen in NSScreen.screens) {
-        if (NSPointInRect(anchor, screen.frame)) return screen;
-    }
-    NSScreen *best = nil;
-    CGFloat bestArea = 0;
-    for (NSScreen *screen in NSScreen.screens) {
-        NSRect inter = NSIntersectionRect(fallbackRect, screen.frame);
-        CGFloat area = NSWidth(inter) * NSHeight(inter);
-        if (area > bestArea) {
-            bestArea = area;
-            best = screen;
-        }
-    }
-    return best ?: hostWindow.screen ?: NSScreen.mainScreen;
-}
-
-static BOOL ComputePanelPlacement(NSWindow *hostWindow, NSView *view, CGFloat panelWidth, CGFloat headerHeight, CGFloat totalListHeight, CGFloat maxListHeight, NSRect *outFrame, CGFloat *outVisibleListHeight) {
-    NSRect vis = view ? view.visibleRect : NSZeroRect;
-    if (!view || view.window != hostWindow || NSIsEmptyRect(vis)) return NO;
-    NSRect viewScreen = [hostWindow convertRectToScreen:[view convertRect:vis toView:nil]];
-    if (NSIsEmptyRect(viewScreen)) return NO;
-
-    CGFloat vw = MAX(1.0, sPanelViewport.width);
-    CGFloat vh = MAX(1.0, sPanelViewport.height);
-    CGFloat sx = NSWidth(viewScreen) / vw;
-    CGFloat sy = NSHeight(viewScreen) / vh;
-    CGFloat fieldLeft = NSMinX(viewScreen) + sPanelFieldRect.origin.x * sx;
-    CGFloat fieldTop = NSMaxY(viewScreen) - sPanelFieldRect.origin.y * sy;
-    CGFloat fieldBottom = NSMaxY(viewScreen) - (sPanelFieldRect.origin.y + sPanelFieldRect.size.height) * sy;
-
-    NSScreen *screen = ScreenForAnchor(NSMakePoint(fieldLeft, fieldBottom), viewScreen, hostWindow);
-    NSRect visible = screen.visibleFrame;
-    const CGFloat margin = 8.0;
-    const CGFloat gap = 2.0;
-
-    CGFloat spaceBelow = fieldBottom - gap - (NSMinY(visible) + margin);
-    CGFloat spaceAbove = (NSMaxY(visible) - margin) - (fieldTop + gap);
-    CGFloat desiredList = MIN(totalListHeight, maxListHeight);
-    CGFloat desiredHeight = headerHeight + desiredList;
-
-    BOOL placeBelow = YES;
-    CGFloat visibleList = desiredList;
-    if (spaceBelow >= desiredHeight) {
-        placeBelow = YES;
-    } else if (spaceAbove >= desiredHeight) {
-        placeBelow = NO;
-    } else {
-        placeBelow = (spaceBelow >= spaceAbove);
-        CGFloat avail = MAX(0.0, (placeBelow ? spaceBelow : spaceAbove) - headerHeight);
-        visibleList = MIN(desiredList, MAX(MIN(totalListHeight, 44.0), avail));
-    }
-
-    CGFloat panelHeight = headerHeight + visibleList;
-    CGFloat x = MAX(NSMinX(visible) + margin, MIN(round(fieldLeft), NSMaxX(visible) - panelWidth - margin));
-    CGFloat y = placeBelow ? round(fieldBottom - gap - panelHeight) : round(fieldTop + gap);
-    y = MAX(NSMinY(visible) + margin, MIN(y, NSMaxY(visible) - panelHeight - margin));
-    *outFrame = NSMakeRect(x, y, panelWidth, panelHeight);
-    *outVisibleListHeight = visibleList;
-    return YES;
-}
-
 static void RenderPanel(void) {
-    if (!sPanelPage || (!sPanelItems.count && !sPanelNote.length)) {
-        DismissPanel(YES);
-        return;
-    }
-    NSView *browserView = RTBrowserView(sPanelPage.tabID);
-    NSWindow *hostWindow = browserView.window;
-    if (!browserView || browserView.hiddenOrHasHiddenAncestor || !IsEligibleHostWindow(hostWindow)) {
-        DismissPanel(YES);
-        return;
-    }
-
-    if (!sPanel) {
-        sPanel = [[RTPasswordsPanel alloc] initWithContentRect:NSMakeRect(0, 0, 260, 80)
-                                                     styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                                       backing:NSBackingStoreBuffered
-                                                         defer:NO];
-        sPanel.opaque = NO;
-        sPanel.backgroundColor = NSColor.clearColor;
-        sPanel.hasShadow = YES;
-        sPanel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenAuxiliary;
-    }
-    sPanel.level = hostWindow.level;
-
-    BOOL dark = [hostWindow.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] == NSAppearanceNameDarkAqua;
-    sPanel.appearance = hostWindow.effectiveAppearance;
-
-    CGFloat panelWidth = 286.0;
-    CGFloat maxListHeight = 240.0;
-    CGFloat headerHeight = sPanelShowHeader ? 28.0 : 0.0;
-    BOOL (^hasDivider)(NSUInteger) = ^BOOL(NSUInteger i) {
-        return (i > 0 || sPanelNote.length) && [@[ @"openPasswords", @"createPassword" ] containsObject:sPanelItems[i][@"kind"]];
+    NSView *browserView = sPanelPage ? RTBrowserView(sPanelPage.tabID) : nil;
+    if (!sPanelItems.count || browserView.hiddenOrHasHiddenAncestor || !IsEligibleHostWindow(browserView.window)) return DismissPanel(YES);
+    RTPasswordsMenu *menu = [[RTPasswordsMenu alloc] initWithItems:sPanelItems selected:sSelectedIndex];
+    __weak RTPasswordsMenu *weak = menu;
+    menu.onHover = ^(NSInteger index) {
+        if (weak == sMenu && !(index < 0 && sSelectedIndex < 0) && ![sPanelItems[MAX(index, 0)][@"busy"] boolValue]) Select(index);
     };
-
-    // Measure rows.
-    NSMutableArray<NSNumber *> *rowHeights = [NSMutableArray arrayWithCapacity:sPanelItems.count];
-    CGFloat totalListHeight = kPanelPadding * (sPanelShowHeader ? 1 : 2);
-    if (sPanelNote.length) {
-        totalListHeight += 46.0;
-    }
-    for (NSUInteger i = 0; i < sPanelItems.count; i++) {
-        NSDictionary *item = sPanelItems[i];
-        NSString *kind = item[@"kind"];
-        CGFloat h = 44.0;
-        if (hasDivider(i)) totalListHeight += kDividerSpace;
-        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) h = 52.0;
-        else if ([kind isEqual:@"openPasswords"] || [kind isEqual:@"createPassword"]) h = [item[@"subtitle"] length] ? 46.0 : 32.0;
-        [rowHeights addObject:@(h)];
-        totalListHeight += h;
-    }
-
-    NSRect panelFrame;
-    CGFloat visibleListHeight = 0;
-    if (!ComputePanelPlacement(hostWindow, browserView, panelWidth, headerHeight, totalListHeight, maxListHeight, &panelFrame, &visibleListHeight)) {
-        DismissPanel(YES);
-        return;
-    }
-
-    NSUInteger menuGen = ++sMenuGen;
-    RTWebPage *boundPage = sPanelPage;
-    NSString *boundFieldId = [sPanelFieldId copy];
-
-    NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, panelWidth, NSHeight(panelFrame))];
-    effect.material = NSVisualEffectMaterialPopover;
-    effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    effect.state = NSVisualEffectStateActive;
-    effect.wantsLayer = YES;
-    effect.layer.cornerRadius = 14.0;
-    effect.layer.cornerCurve = kCACornerCurveContinuous;
-    effect.layer.masksToBounds = YES;
-    effect.layer.borderWidth = 1.0;
-    effect.layer.borderColor = (dark ? [NSColor colorWithWhite:1.0 alpha:0.14] : [NSColor colorWithWhite:0.0 alpha:0.12]).CGColor;
-
-    // The page would show through too much otherwise: gray over a white one, in dark mode.
-    RTFlippedView *root = [[RTFlippedView alloc] initWithFrame:effect.bounds];
-    root.wantsLayer = YES;
-    root.layer.backgroundColor = (dark ? [NSColor colorWithWhite:0.13 alpha:0.86] : [NSColor colorWithWhite:1.0 alpha:0.7]).CGColor;
-    [effect addSubview:root];
-
-    CGFloat y = 0;
-    if (sPanelShowHeader) {
-        RTFlippedView *hdr = [[RTFlippedView alloc] initWithFrame:NSMakeRect(0, 0, panelWidth, headerHeight)];
-        NSImageView *icon = [NSImageView imageViewWithImage:HeaderKeysImage()];
-        icon.frame = NSMakeRect(13, 8, 16, 16);
-        NSTextField *title = MakeLabel(@"iCloud Passwords", [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSColor.secondaryLabelColor, NO);
-        title.frame = NSMakeRect(36, 8, panelWidth - 50, 16);
-        [hdr addSubview:icon];
-        [hdr addSubview:title];
-        [root addSubview:hdr];
-        y = headerHeight;
-    }
-
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, y, panelWidth, visibleListHeight)];
-    scroll.drawsBackground = NO;
-    scroll.hasVerticalScroller = totalListHeight > visibleListHeight;
-    scroll.autohidesScrollers = YES;
-    scroll.borderType = NSNoBorder;
-    sScrollView = scroll;
-
-    RTFlippedView *doc = [[RTFlippedView alloc] initWithFrame:NSMakeRect(0, 0, panelWidth, totalListHeight)];
-    CGFloat rowY = sPanelShowHeader ? 0 : kPanelPadding;
-    if (sPanelNote.length) {
-        NSTextField *note = MakeLabel(sPanelNote, [NSFont systemFontOfSize:13 weight:NSFontWeightRegular],
-                                      NSColor.secondaryLabelColor, YES);
-        note.frame = NSMakeRect(14, rowY + 6, panelWidth - 28, 34);
-        [doc addSubview:note];
-        rowY += 46.0;
-    }
-
-    sRowViews = [NSMutableArray arrayWithCapacity:sPanelItems.count];
-    for (NSUInteger i = 0; i < sPanelItems.count; i++) {
-        NSDictionary *item = sPanelItems[i];
-        NSString *kind = item[@"kind"];
-        CGFloat h = rowHeights[i].doubleValue;
-        if (hasDivider(i)) {
-            NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(14, rowY + 4, panelWidth - 28, 1)];
-            divider.boxType = NSBoxSeparator;
-            [doc addSubview:divider];
-            rowY += kDividerSpace;
-        }
-        RTPasswordsRowView *row = [[RTPasswordsRowView alloc] initWithFrame:NSMakeRect(0, rowY, panelWidth, h)];
-        row.index = (NSInteger)i;
-        row.active = ((NSInteger)i == sSelectedIndex);
-        row.onHover = ^(NSInteger idx, BOOL inside) {
-            if (menuGen != sMenuGen || sPanelPage != boundPage || ![sPanelFieldId isEqual:boundFieldId]) return;
-            if (inside && ![kind isEqual:@"busy"]) {
-                sSelectedIndex = idx;
-                UpdateRowHighlight(NO);
-            } else if (sSelectedIndex == idx) {
-                sSelectedIndex = -1;
-                UpdateRowHighlight(NO);
-            }
-        };
-        row.onClick = ^(NSInteger idx) {
-            if (menuGen != sMenuGen || sPanelPage != boundPage || ![sPanelFieldId isEqual:boundFieldId]) return;
-            ActivateItemAtIndex(idx);
-        };
-
-        CGFloat textX = 12.0;
-        if ([kind isEqual:@"unlock"] || [kind isEqual:@"busy"]) {
-            NSImage *appIcon = PasswordsAppIcon();
-            if (appIcon) {
-                NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
-                iv.frame = NSMakeRect(12, 8, 36, 36);
-                [row addSubview:iv];
-            }
-            if ([kind isEqual:@"busy"]) {
-                NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(panelWidth - 32, 18, 16, 16)];
-                spinner.style = NSProgressIndicatorStyleSpinning;
-                spinner.controlSize = NSControlSizeSmall;
-                [spinner startAnimation:nil];
-                [row addSubview:spinner];
-            }
-            textX = 56.0;
-            NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-            CGFloat textWidth = panelWidth - textX - ([kind isEqual:@"busy"] ? 38 : 14);
-            t.frame = NSMakeRect(textX, 8, textWidth, 18);
-            NSTextField *sub = MakeLabel(item[@"subtitle"], [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, NO);
-            sub.frame = NSMakeRect(textX, 27, textWidth, 16);
-            [row addSubview:t];
-            [row addSubview:sub];
-        } else if ([kind isEqual:@"createPassword"]) {
-            NSImage *appIcon = PasswordsAppIcon();
-            if (appIcon) {
-                NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
-                iv.frame = NSMakeRect(14, (h - 20) / 2.0, 20, 20);
-                [row addSubview:iv];
-            }
-            textX = 42.0;
-            NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-            t.frame = NSMakeRect(textX, (h - 18) / 2.0, panelWidth - textX - 12, 18);
-            [row addSubview:t];
-        } else if ([kind isEqual:@"openPasswords"]) {
-            NSString *subtitle = item[@"subtitle"];
-            if (subtitle.length) {
-                NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-                t.frame = NSMakeRect(14, 5, panelWidth - 28, 18);
-                NSTextField *sub = MakeLabel(subtitle, [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, NO);
-                sub.frame = NSMakeRect(14, 24, panelWidth - 28, 16);
-                [row addSubview:t];
-                [row addSubview:sub];
-            } else {
-                NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular], NSColor.labelColor, NO);
-                t.frame = NSMakeRect(14, (h - 18) / 2.0, panelWidth - 28, 18);
-                [row addSubview:t];
-            }
-        } else {
-            NSImageView *iv = [NSImageView imageViewWithImage:VerticalKeyImage()];
-            iv.frame = NSMakeRect(15, (h - 22) / 2.0, 12, 22);
-            iv.contentTintColor = [NSColor.labelColor colorWithAlphaComponent:dark ? 0.78 : 0.6];
-            textX = 36.0;
-            BOOL emptyTitle = [item[@"emptyTitle"] boolValue];
-            NSTextField *t = MakeLabel(item[@"title"], [NSFont systemFontOfSize:14 weight:NSFontWeightRegular],
-                                       emptyTitle ? [NSColor.labelColor colorWithAlphaComponent:0.38] : NSColor.labelColor, NO);
-            t.frame = NSMakeRect(textX, 5, panelWidth - textX - 12, 18);
-            NSTextField *sub = MakeLabel(item[@"subtitle"], [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, NO);
-            sub.frame = NSMakeRect(textX, 23, panelWidth - textX - 12, 16);
-            [row addSubview:iv];
-            [row addSubview:t];
-            [row addSubview:sub];
-        }
-
-        [doc addSubview:row];
-        [sRowViews addObject:row];
-        rowY += h;
-    }
-
-    scroll.documentView = doc;
-    [root addSubview:scroll];
-    sPanel.contentView = effect;
-    sPanelHostWindow = hostWindow;
-
-    BOOL appears = !sPanel.visible || sPanel.ignoresMouseEvents;
-    sPanel.ignoresMouseEvents = NO;
-    if (appears && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-        // Out of the field, which is above it or, if there's no room, below.
-        NSRect field = [browserView.window convertRectToScreen:[browserView convertRect:browserView.bounds toView:nil]];
-        BOOL below = NSMidY(panelFrame) < NSMaxY(field) - sPanelFieldRect.origin.y * NSHeight(field) / MAX(sPanelViewport.height, 1);
-        [sPanel setFrame:NSOffsetRect(panelFrame, 0, below ? 8 : -8) display:YES];
-    } else {
-        [sPanel setFrame:panelFrame display:YES];
-    }
-    if (appears) sPanel.alphaValue = 0;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.2;
-        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1];
-        [sPanel.animator setFrame:panelFrame display:YES];
-        sPanel.animator.alphaValue = 1;
-    }];
-    if (sPanel.parentWindow != hostWindow) {
-        if (sPanel.parentWindow) [sPanel.parentWindow removeChildWindow:sPanel];
-        [hostWindow addChildWindow:sPanel ordered:NSWindowAbove];
-    }
-    [sPanel orderFront:nil];
+    menu.onClick = ^(NSInteger index) { if (weak == sMenu) ActivateItemAtIndex(index); };
+    if (![menu showAtField:sPanelFieldRect inViewport:sPanelViewport ofBrowser:browserView replacing:sMenu]) return DismissPanel(YES);
+    sMenu = menu;
+    sPanelHostWindow = browserView.window;
     SendPanelState();
 }
 
@@ -725,27 +280,23 @@ static void BuildUnlockedMenu(void) {
                 @"username" : username,
                 @"domain" : domain,
                 @"source" : source,
-                @"title" : domain.length ? [NSString stringWithFormat:@"Verification code for “%@”", domain] : @"Verification code",
-                @"subtitle" : username.length ? username : @"iCloud Passwords",
+                @"title" : @"Verification Code",
+                @"subtitle" : username.length ? username : domain,
             }];
         }
         [built addObject:@{
             @"kind" : @"openPasswords",
             @"title" : @"Open Passwords App",
-            @"subtitle" : built.count ? @"" : @"Look up and create passwords.",
+            @"symbol" : @"arrow.up.forward.app",
         }];
         sPanelItems = built;
-        sPanelNote = nil;
-        sPanelShowHeader = YES;
         sSelectedIndex = sAllOtps.count ? 0 : -1;
         RenderPanel();
         return;
     }
 
     if ([sPanelFieldKind isEqual:@"password"] && sPanelIsNewPassword) {
-        sPanelItems = @[ @{ @"kind" : @"createPassword", @"title" : @"Create New Strong Password…" } ];
-        sPanelNote = @"You can create a strong password in the Passwords app.";
-        sPanelShowHeader = YES;
+        sPanelItems = @[ @{ @"kind" : @"createPassword", @"title" : @"New Strong Password", @"subtitle" : @"In the Passwords app" } ];
         sSelectedIndex = -1;
         RenderPanel();
         return;
@@ -761,8 +312,8 @@ static void BuildUnlockedMenu(void) {
         NSDictionary *item = @{
             @"kind" : @"login",
             @"username" : u,
-            @"emptyTitle" : @(u.length == 0),
-            @"title" : u.length ? u : @"no user name",
+            @"dim" : @(u.length == 0),
+            @"title" : u.length ? u : @"No Username",
             @"subtitle" : domains[i],
         };
         if (!typedLower.length || [uLower hasPrefix:typedLower]) [primary addObject:item];
@@ -777,12 +328,11 @@ static void BuildUnlockedMenu(void) {
     [matched addObject:@{
         @"kind" : @"openPasswords",
         @"title" : @"Open Passwords App",
-        @"subtitle" : matched.count ? @"" : @"Look up and create passwords.",
+        @"symbol" : @"arrow.up.forward.app",
     }];
     sPanelItems = matched;
-    sPanelNote = nil;
-    sPanelShowHeader = YES;
-    sSelectedIndex = -1;
+    // The first one, as Radian does. But once you've typed, Return is for the page.
+    sSelectedIndex = typed.length || sPanelHasValue ? -1 : 0;
     RenderPanel();
 }
 
@@ -790,11 +340,9 @@ static void BuildUnlockedMenu(void) {
 static void ShowBusyPanel(void) {
     sPanelItems = @[ @{
         @"kind" : @"busy",
-        @"title" : @"Connecting to Passwords…",
-        @"subtitle" : @"This can take a few seconds.",
+        @"title" : @"Connecting…",
+        @"busy" : @YES,
     } ];
-    sPanelNote = nil;
-    sPanelShowHeader = NO;
     sPanelLoading = YES;
     sSelectedIndex = -1;
     RenderPanel();
@@ -803,11 +351,8 @@ static void ShowBusyPanel(void) {
 static void ShowLockedPanel(void) {
     sPanelItems = @[ @{
         @"kind" : @"unlock",
-        @"title" : @"Enable Password AutoFill",
-        @"subtitle" : @"Fill in logins from iCloud.",
+        @"title" : @"iCloud Passwords",
     } ];
-    sPanelNote = nil;
-    sPanelShowHeader = NO;
     sSelectedIndex = 0;
     RenderPanel();
 }
@@ -1665,6 +1210,7 @@ static void Received(RTWebPage *page, NSString *text) {
         if (!ParseGeometry(msg, &rect, &viewport)) return;
         NSString *typed = [msg[@"value"] isKindOfClass:NSString.class] ? msg[@"value"] : @"";
         if (typed.length > kMaxUsernameLength) return;
+        sPanelHasValue = [msg[@"hasValue"] boolValue];
         sPanelTyped = typed;
         sPanelFieldRect = rect;
         sPanelViewport = viewport;
@@ -1679,17 +1225,15 @@ static void Received(RTWebPage *page, NSString *text) {
     if ([kind isEqual:@"key"]) {
         NSString *fieldId = [msg[@"fieldId"] isKindOfClass:NSString.class] ? msg[@"fieldId"] : nil;
         NSString *key = [msg[@"key"] isKindOfClass:NSString.class] ? msg[@"key"] : nil;
-        if (sPanelPage != page || ![sPanelFieldId isEqual:fieldId] || !sPanel.visible || !sPanelItems.count) return;
+        if (sPanelPage != page || ![sPanelFieldId isEqual:fieldId] || !sMenu) return;
         if ([key isEqual:@"Escape"]) return DismissPanel(YES);
         if ([key isEqual:@"ArrowDown"]) {
-            sSelectedIndex = sSelectedIndex < 0 ? 0 : (sSelectedIndex + 1) % (NSInteger)sPanelItems.count;
-            UpdateRowHighlight(YES);
-            return;
+            Select((sSelectedIndex + 1) % (NSInteger)sPanelItems.count);
+            return [sMenu scrollToSelected];
         }
         if ([key isEqual:@"ArrowUp"]) {
-            sSelectedIndex = sSelectedIndex <= 0 ? (NSInteger)sPanelItems.count - 1 : sSelectedIndex - 1;
-            UpdateRowHighlight(YES);
-            return;
+            Select(sSelectedIndex <= 0 ? (NSInteger)sPanelItems.count - 1 : sSelectedIndex - 1);
+            return [sMenu scrollToSelected];
         }
         if ([key isEqual:@"Enter"] && sSelectedIndex >= 0 && NSProcessInfo.processInfo.systemUptime - sReturnPressed < 1) {
             sReturnPressed = 0;
@@ -1715,6 +1259,7 @@ static void Received(RTWebPage *page, NSString *text) {
 static void Install(RTPatch *patch) {
     sPatch = patch;
     sPages = [NSMutableSet set];
+    RTHideRadianPasswordRow(^BOOL { return sPatch->on; });
     // Programs can press keys in pages with the radian command. Those don't come through here, and mustn't fill a password they could read.
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) sReturnPressed = NSProcessInfo.processInfo.systemUptime;
@@ -1752,6 +1297,7 @@ static void Apply(RTPatch *patch) {
         NSString *folder = StateDir();
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [NSFileManager.defaultManager removeItemAtPath:folder error:nil]; });
     }
+    RTUpdateRadianPasswordRow();
     Broadcast(@"__state", @{ @"enabled" : @(patch->on) });
     RTSetPageScriptOn(sScript, patch->on);
 }
@@ -1764,6 +1310,7 @@ RT_PATCH(Passwords) {
     .section = @"Websites",
     .color = RTColorGreen,
     .glyph = @"<circle cx='16' cy='22' r='7.5'/><path d='M23.5 22H37M31.5 22V28M37 22V27'/>",
+    .classes = RTClasses(RTRadianPasswordRow),
     .available = Available,
     .install = Install,
     .apply = Apply,
