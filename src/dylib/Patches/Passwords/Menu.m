@@ -224,18 +224,19 @@ static BOOL IsReduced(void) { return NSWorkspace.sharedWorkspace.accessibilityDi
 }
 
 - (BOOL)showAtField:(NSRect)field inViewport:(NSSize)viewport ofBrowser:(NSView *)browser replacing:(RTPasswordsMenu *)last {
-    // Radian has a row ready in each page area, over the page and as large as it.
+    // Radian has a row ready in each page area, sized to the visible web viewport (below the toolbar in Simple mode).
+    // The CEF browser view itself is oversized vertically behind the toolbar, so its visibleRect is shifted up.
     NSView *over = nil;
     for (NSView *each in RTViews(RTRadianPasswordRow)) if (each.superview && [browser isDescendantOf:each.superview]) over = each;
     NSView *area = over.superview ?: browser.superview;
-    NSRect page = browser.visibleRect;
-    if (!area || NSIsEmptyRect(page)) return NO;
+    if (!area || NSIsEmptyRect(browser.visibleRect)) return NO;
 
-    CGFloat x = NSWidth(page) / MAX(viewport.width, 1), y = NSHeight(page) / MAX(viewport.height, 1);
-    NSRect at = NSMakeRect(NSMinX(page) + NSMinX(field) * x, 0, NSWidth(field) * x, NSHeight(field) * y);
-    at.origin.y = browser.flipped ? NSMinY(page) + NSMinY(field) * y : NSMaxY(page) - NSMaxY(field) * y;
-    at = [self flip:[area convertRect:at fromView:browser] in:area];
-    NSRect seen = [self flip:[area convertRect:page fromView:browser] in:area];
+    NSRect seen = (over && !NSIsEmptyRect(over.frame)) ? [self flip:over.frame in:area]
+        : [self flip:[area convertRect:browser.visibleRect fromView:browser] in:area];
+    if (NSIsEmptyRect(seen)) return NO;
+
+    CGFloat x = NSWidth(seen) / MAX(viewport.width, 1), y = NSHeight(seen) / MAX(viewport.height, 1);
+    NSRect at = NSMakeRect(NSMinX(seen) + NSMinX(field) * x, NSMinY(seen) + NSMinY(field) * y, NSWidth(field) * x, NSHeight(field) * y);
     if (!NSIntersectsRect(NSInsetRect(at, -1, -1), seen)) return NO;
 
     CGFloat below = NSMaxY(seen) - kGap - (NSMaxY(at) + kGap), above = NSMinY(at) - kGap - (NSMinY(seen) + kGap);
