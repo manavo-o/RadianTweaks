@@ -121,6 +121,17 @@ private class Coordinator: NSObject { var parent = Field() }
         precondition(SearchRoute.decide("why?", shift: true) == .unchanged)
         precondition(SearchRoute.decide(String(repeating: "why ", count: 600) + "?", automatic: true) == .unchanged)
 
+        for query in ["exlpain gravity", "caluclate 20% of 180"] {
+            precondition(SearchRoute.decide(query, automatic: true) == .ai(query))
+            precondition(SearchRoute.decide(query, automatic: false) == .unchanged)
+        }
+        precondition(SearchRoute.decide("downlaod python", automatic: true) == .unchanged)
+
+        for q in ["85 lbs in kg", "8 am GMT to PST", "remote design jobs"] {
+            precondition(SearchRoute.decide(q, automatic: true) == .unchanged)
+            precondition(SearchRoute.decide(q, option: true, automatic: true) == .ai(q))
+        }
+
         // Reject repetitions across splits, including punctuation and case variants.
         var seen = Set<String>()
         func read(_ path: String) throws -> [(String, Bool)] {
@@ -135,6 +146,7 @@ private class Coordinator: NSObject { var parent = Field() }
             }
         }
         _ = try read("scripts/search-intent.tsv")
+        _ = try read("scripts/search-context.tsv")
         func evaluate(_ path: String, web: Int, ai: Int, maxFalsePositives: Int, maxMissed: Int) throws {
             let rows = try read(path)
             precondition(rows.count == web + ai && rows.filter { $0.1 }.count == ai)

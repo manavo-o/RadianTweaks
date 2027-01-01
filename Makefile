@@ -65,10 +65,10 @@ $(BUN):
 # Everything that runs without Radian.
 check: check-search-router check-ask-page check-patches check-liquid-swipe check-search-shortcuts check-cli check-safe-mode check-install check-setup check-releases check-check-radian check-update-radian
 
-build/IntentWeights.swift: scripts/search-intent.tsv scripts/train-search.swift src/dylib/Patches/SearchRouter/Intent.swift
+build/IntentWeights.swift: scripts/search-intent.tsv scripts/search-context.tsv scripts/train-search.swift src/dylib/Patches/SearchRouter/Intent.swift
 	@mkdir -p build
-	swiftc -D TRAINING -parse-as-library -o build/train-search $(filter %.swift,$^)
-	build/train-search $< > $@.tmp && mv $@.tmp $@
+	swiftc -O -D TRAINING -parse-as-library -o build/train-search $(filter %.swift,$^)
+	build/train-search $(filter %.tsv,$^) > $@.tmp && mv $@.tmp $@
 
 check-search-router: build/search-router-test $(BUN)
 	@$<

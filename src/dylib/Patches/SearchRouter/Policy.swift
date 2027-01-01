@@ -3,6 +3,26 @@ import Foundation
 enum SearchRoute: Equatable {
     case unchanged, normal(String), ai(String)
 
+    // Keep bare conversions and job-listing lookups in the search engine.
+    // Questions and explicit AI requests still follow the usual routing rules.
+    private static let conversion: NSRegularExpression = {
+        let unit = #"(?:kg|lbs?|oz|g|mg|km|mi|ft|cm|m|mm|[kmgt]i?b|utc|gmt|[pecm][sd]t|(?:sq|square)\s+(?:ft|feet|meters?|metres?|m|yards?)|mpg|l/100km)"#
+        return try! NSRegularExpression(
+            pattern: #"^(?:\d+(?:[.,:]\d+)?\s*(?:[ap]m\s+)?)?"# + unit + #"\s+(?:to|in)\s+"# + unit + #"$"#,
+            options: .caseInsensitive)
+    }()
+
+    private static func prefersWeb(_ query: String) -> Bool {
+        guard query.utf8.count <= 100 else { return false }
+        if conversion.firstMatch(in: query, range: NSRange(query.startIndex..., in: query)) != nil { return true }
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
+        guard words.count <= 7, words.contains("jobs"), !query.contains("?"),
+              let first = words.first,
+              !["what", "why", "how", "can", "are", "do", "which", "explain", "compare", "list"].contains(first)
+        else { return false }
+        return words.contains("saved") || words.contains("remote") || words.contains("hybrid")
+    }
+
     static func decide(_ input: String, shift: Bool = false, option: Bool = false, automatic: Bool = false) -> Self {
         let query = input.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard let first = query.split(maxSplits: 1, whereSeparator: \.isWhitespace).first else { return .unchanged }
@@ -23,7 +43,10 @@ enum SearchRoute: Equatable {
               !singleToken || prefix.range(of: #"^[\w-]+:\d{1,5}(?:[/?#\\]|$)"#, options: .regularExpression) == nil
         else { return .unchanged }
         if shift { return .normal(query) }
-        if option || ((!singleToken || query.hasSuffix("?")) && SearchIntent.predict(query)) { return .ai(query) }
+        if option { return .ai(query) }
+        if (!singleToken || query.hasSuffix("?")) && SearchIntent.predict(query) && !prefersWeb(query) {
+            return .ai(query)
+        }
         return .unchanged
     }
 }
