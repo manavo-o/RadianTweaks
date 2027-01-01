@@ -71,6 +71,8 @@ Click a login or verification code field and choose **iCloud Passwords** to star
 
 Turn on **Disconnect After 1 Minute of Inactivity** to free that memory between logins. The browser quits a minute after you last use Passwords. The next time you choose **iCloud Passwords**, it starts again and macOS asks for a new code.
 
+Turn on **Enter Verification Code Automatically** to let Radian read the 6-digit code from Apple's verification window and submit it on your behalf. It is off by default, asks for your explicit confirmation when turned on, and requires granting Radian Accessibility permission in **System Settings > Privacy & Security > Accessibility**. Pairing it with **Disconnect After 1 Minute of Inactivity** avoids keeping a background browser running between logins without having to retype codes. If Accessibility permission is missing or reading the code fails, Radian falls back to the manual code prompt.
+
 The menu isn't part of the page, so sites never see what's in it, and programs that use the `radian` command can't fill a password. They can read one you've filled in, like anything else on a page. Logins in private windows are never saved.
 
 ## Screen Time

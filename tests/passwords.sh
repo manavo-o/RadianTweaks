@@ -14,6 +14,7 @@ cp build/Inspect.dylib $RADIANPATCH_HOME/.new && mv -f $RADIANPATCH_HOME/.new $R
 export RADIANTWEAKS_APPLE_PASSWORDS=$test/apple-passwords
 cleanup() {
   rm -f $RADIANTWEAKS_APPLE_PASSWORDS
+  defaults delete $RADIANTWEAKS_DOMAIN passwordsAutoCode 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passwordsIdle 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passwords 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passkeys 2>/dev/null || true
@@ -24,6 +25,7 @@ trap cleanup EXIT
 
 defaults write $RADIANTWEAKS_DOMAIN passwords -bool YES
 defaults write $RADIANTWEAKS_DOMAIN passwordsIdle -bool $([[ ${1:-} == --idle ]] && echo YES || echo NO)
+defaults write $RADIANTWEAKS_DOMAIN passwordsAutoCode -bool NO
 defaults write $RADIANTWEAKS_DOMAIN passkeys -bool YES
 defaults write $RADIANTWEAKS_DOMAIN commandLine -bool YES
 

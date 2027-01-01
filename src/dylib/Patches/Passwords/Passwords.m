@@ -2,8 +2,10 @@
 #import "StdPatch/Web.h"
 #import "StdPatch/CEF.h"
 #import "RadianTweaks-Swift.h"
+#import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <dlfcn.h>
+#import <libproc.h>
 #import <mach-o/getsect.h>
 #import <sys/stat.h>
 #import <sys/xattr.h>
@@ -24,8 +26,11 @@ static RTPageScript *sScript;
 static NSMutableSet<RTWebPage *> *sPages;
 
 static RTPatch PasswordsIdle;
+static RTPatch PasswordsAutoCode;
 static NSTimer *sIdleTimer;
 static NSUInteger sUserRequests;
+static NSUInteger sAutoPinGen;
+static BOOL sConfirmOpen;
 static NSTask *sBridge;
 static NSFileHandle *sBridgeInput;
 static BOOL sBridgeReady;
@@ -389,6 +394,7 @@ static void FailAll(NSString *error) {
 }
 
 static void StopBridge(NSString *error) {
+    sAutoPinGen++;
     [sIdleTimer invalidate];
     sIdleTimer = nil;
     sAllLogins = @[];
@@ -894,6 +900,156 @@ static void PromptPIN(NSWindow *hostWindow, NSString *message, void (^done)(BOOL
     }
 }
 
+static BOOL IsDescendantOfPID(pid_t pid, pid_t ancestor) {
+    if (pid <= 1 || ancestor <= 1) return NO;
+    pid_t current = pid;
+    uid_t me = getuid();
+    for (int depth = 0; depth < 8; depth++) {
+        if (current == ancestor) return YES;
+        if (current <= 1) return NO;
+        struct proc_bsdinfo info;
+        if (proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != (int)sizeof(info)) return NO;
+        if (info.pbi_uid != me) return NO;
+        current = (pid_t)info.pbi_ppid;
+    }
+    return NO;
+}
+
+static NSString *PairingPINFromText(NSString *text) {
+    if (![text isKindOfClass:NSString.class] || text.length < 6 || text.length > 16) return nil;
+    NSMutableString *digits = [NSMutableString stringWithCapacity:6];
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch >= '0' && ch <= '9') {
+            if (digits.length == 6) return nil;
+            [digits appendFormat:@"%C", ch];
+        } else if (![ws characterIsMember:ch]) {
+            return nil;
+        }
+    }
+    return digits.length == 6 ? digits : nil;
+}
+
+static void CollectPairingPINs(AXUIElementRef element, NSUInteger depth, NSUInteger *visited, NSMutableSet<NSString *> *found) {
+    if (!element || depth > 8 || *visited >= 64) return;
+    (*visited)++;
+
+    CFTypeRef roleRef = NULL;
+    if (AXUIElementCopyAttributeValue(element, kAXRoleAttribute, &roleRef) == kAXErrorSuccess && roleRef) {
+        NSString *role = CFBridgingRelease(roleRef);
+        if ([role isKindOfClass:NSString.class] && [role isEqual:(__bridge NSString *)kAXStaticTextRole]) {
+            CFTypeRef valueRef = NULL;
+            if (AXUIElementCopyAttributeValue(element, kAXValueAttribute, &valueRef) == kAXErrorSuccess && valueRef) {
+                NSString *pin = PairingPINFromText(CFBridgingRelease(valueRef));
+                if (pin) [found addObject:pin];
+            }
+        }
+    }
+
+    CFTypeRef childrenRef = NULL;
+    if (AXUIElementCopyAttributeValue(element, kAXChildrenAttribute, &childrenRef) == kAXErrorSuccess && childrenRef) {
+        NSArray *children = CFBridgingRelease(childrenRef);
+        if ([children isKindOfClass:NSArray.class]) {
+            for (id child in children) {
+                if (*visited >= 64) break;
+                if (CFGetTypeID((__bridge CFTypeRef)child) == AXUIElementGetTypeID()) {
+                    CollectPairingPINs((__bridge AXUIElementRef)child, depth + 1, visited, found);
+                }
+            }
+        }
+    }
+}
+
+static NSArray<NSNumber *> *HelperPIDsForBridge(pid_t bridgePID) {
+    if (bridgePID <= 1) return @[];
+    NSMutableArray<NSNumber *> *pids = [NSMutableArray array];
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.PasswordManagerBrowserExtensionHelper"]) {
+        NSString *path = app.bundleURL.path;
+        if (![path hasPrefix:@"/System/"]) continue;
+        pid_t pid = app.processIdentifier;
+        if (IsDescendantOfPID(pid, bridgePID)) [pids addObject:@(pid)];
+    }
+    return pids;
+}
+
+static NSString *ReadPairingPINFromPIDs(NSArray<NSNumber *> *pids) {
+    if (!pids.count || !AXIsProcessTrusted()) return nil;
+    NSMutableSet<NSString *> *found = [NSMutableSet set];
+    for (NSNumber *pidNum in pids) {
+        AXUIElementRef axApp = AXUIElementCreateApplication((pid_t)pidNum.intValue);
+        if (!axApp) continue;
+        AXUIElementSetMessagingTimeout(axApp, 0.25f);
+        CFTypeRef windowsRef = NULL;
+        if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &windowsRef) == kAXErrorSuccess && windowsRef) {
+            NSArray *windows = CFBridgingRelease(windowsRef);
+            if ([windows isKindOfClass:NSArray.class]) {
+                for (id window in windows) {
+                    if (CFGetTypeID((__bridge CFTypeRef)window) != AXUIElementGetTypeID()) continue;
+                    NSUInteger visited = 0;
+                    CollectPairingPINs((__bridge AXUIElementRef)window, 0, &visited, found);
+                }
+            }
+        }
+        CFRelease(axApp);
+    }
+    return found.count == 1 ? found.anyObject : nil;
+}
+
+static dispatch_queue_t AutoPINQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.radiantweaks.passwords.ax", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL);
+    });
+    return queue;
+}
+
+static void PollAutoPIN(NSUInteger gen, NSUInteger attempt, NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *error, BOOL explained)) {
+    if (gen != sAutoPinGen || !sBridgeReady || !sPinOpen || !sBridge.running) return;
+    if (!PasswordsAutoCode.on || !AXIsProcessTrusted()) return PromptPIN(hostWindow, nil, done);
+    NSArray<NSNumber *> *pids = HelperPIDsForBridge(sBridge.processIdentifier);
+    dispatch_async(AutoPINQueue(), ^{
+        NSString *pin = ReadPairingPINFromPIDs(pids);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != sAutoPinGen || !sBridgeReady || !sPinOpen) return;
+            if (pin.length == 6) {
+                SendBridge(@"verifyPin", @{ @"pin" : pin }, ^(NSDictionary *reply) {
+                    if ([reply[@"state"] isKindOfClass:NSString.class]) SetState(reply[@"state"]);
+                    if ([reply[@"ok"] boolValue] && [sState isEqual:@"unlocked"]) {
+                        sPinOpen = NO;
+                        if (!NSApp.active && IsHelperOrSelfFrontmost()) [NSApp activate];
+                        return done(YES, nil, NO);
+                    }
+                    if ([sState isEqual:@"no_helper"] || !sBridgeReady) {
+                        sPinOpen = NO;
+                        if ([sState isEqual:@"no_helper"]) Explain(@"no_helper");
+                        return done(NO, reply[@"error"] ?: @"Apple Passwords helper disconnected.", [sState isEqual:@"no_helper"]);
+                    }
+                    NSString *nextMsg = [reply[@"newCode"] boolValue]
+                        ? @"Couldn’t enter the code automatically. Enter the new 6-digit code shown on your screen."
+                        : @"Couldn’t enter the code automatically. Enter the 6-digit code shown on your screen.";
+                    PromptPIN(hostWindow, nextMsg, done);
+                });
+                return;
+            }
+            if (attempt + 1 < 70) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    PollAutoPIN(gen, attempt + 1, hostWindow, done);
+                });
+            } else {
+                PromptPIN(hostWindow, nil, done);
+            }
+        });
+    });
+}
+
+/// Reads the 6-digit code from our helper's Apple verification window using Accessibility and submits it once.
+/// Falls back to the manual PIN prompt if the window isn't found in time or verification fails, so it never loops into lockout.
+static void AutoVerifyPIN(NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *error, BOOL explained)) {
+    PollAutoPIN(++sAutoPinGen, 0, hostWindow, done);
+}
+
 static void Unlock(NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *error, BOOL explained)) {
     if (sPinOpen) return done(NO, @"Pairing is already open.", YES);
     sPinOpen = YES;
@@ -922,6 +1078,14 @@ static void Unlock(NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *e
             if (![reply[@"ok"] boolValue]) {
                 sPinOpen = NO;
                 return done(NO, reply[@"error"] ?: @"Couldn’t start pairing.", NO);
+            }
+            if (PasswordsAutoCode.on) {
+                if (AXIsProcessTrusted()) {
+                    AutoVerifyPIN(hostWindow, done);
+                    return;
+                }
+                PromptPIN(hostWindow, @"Accessibility permission isn’t enabled for Radian. Enter the 6-digit code shown on your screen, or enable Accessibility in System Settings.", done);
+                return;
             }
             PromptPIN(hostWindow, nil, done);
         });
@@ -1055,7 +1219,8 @@ static void ActivateItemAtIndex(NSInteger index) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     NSView *bv = RTBrowserView(page.tabID);
                     NSWindow *win = bv.window;
-                    if (bv && win && !bv.hiddenOrHasHiddenAncestor && NSApp.active) {
+                    if (bv && win && !bv.hiddenOrHasHiddenAncestor && (NSApp.active || IsHelperOrSelfFrontmost())) {
+                        if (!NSApp.active) [NSApp activate];
                         [win makeKeyAndOrderFront:nil];
                         [win makeFirstResponder:[typing isDescendantOf:bv] ? typing : bv];
                     }
@@ -1359,8 +1524,49 @@ RT_PATCH(PasswordsIdle) {
     .key = @"passwordsIdle",
     .order = 116,
     .title = @"Disconnect After 1 Minute of Inactivity",
-    .detail = @"Quits the background browser to free memory. You’ll need a new 6-digit code next time.",
+    .detail = @"Quits the background browser to free memory. Without automatic code entry, you’ll need a new 6-digit code next time.",
     .section = @"Websites",
     .partOf = @"passwords",
     .apply = ApplyIdle,
+};
+
+static void ConfirmAutoCode(RTPatch *patch, void (^allow)(BOOL)) {
+    if (sConfirmOpen) return allow(NO);
+    sConfirmOpen = YES;
+    BOOL trusted = AXIsProcessTrusted();
+    NSAlert *alert = [NSAlert new];
+    NSImage *icon = PasswordsAppIcon();
+    if (icon) alert.icon = icon;
+    alert.messageText = @"Enter Verification Code Automatically?";
+    alert.informativeText = trusted
+        ? @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nOnly allow this if you want Radian to approve Passwords pairing automatically."
+        : @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nNext, macOS will ask you to allow Radian in System Settings → Privacy & Security → Accessibility.";
+    [alert addButtonWithTitle:@"Allow"];
+    [alert addButtonWithTitle:@"Cancel"];
+    void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
+        sConfirmOpen = NO;
+        if (response != NSAlertFirstButtonReturn) return allow(NO);
+        if (!AXIsProcessTrusted()) {
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES });
+        }
+        allow(YES);
+    };
+    NSWindow *window = RTViews(RTRadianSettingsSidebar).firstObject.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
+    if (window && window.visible && !window.attachedSheet) [alert beginSheetModalForWindow:window completionHandler:finish];
+    else finish([alert runModal]);
+}
+
+static void ApplyAutoCode(RTPatch *patch) {
+    if (!patch->on) sAutoPinGen++;
+}
+
+RT_PATCH(PasswordsAutoCode) {
+    .key = @"passwordsAutoCode",
+    .order = 117,
+    .title = @"Enter Verification Code Automatically",
+    .detail = @"Reads the 6-digit code from Apple’s window using Accessibility so you don’t have to type it. Requires Accessibility permission.",
+    .section = @"Websites",
+    .partOf = @"passwords",
+    .confirm = ConfirmAutoCode,
+    .apply = ApplyAutoCode,
 };

@@ -2,7 +2,7 @@
 TARGET := arm64-apple-macos27.0
 CFLAGS := -target $(TARGET) -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Isrc/dylib -Ibuild
 SWIFTFLAGS := -target $(TARGET) -swift-version 5 -O -wmo -parse-as-library -module-name RadianTweaks
-FRAMEWORKS := -framework AppKit -framework QuartzCore -framework Security -framework ScreenTime -framework WebKit
+FRAMEWORKS := -framework AppKit -framework ApplicationServices -framework QuartzCore -framework Security -framework ScreenTime -framework WebKit
 # Where releases come from: the GitHub repo this was cloned from.
 REPO := $(shell git remote get-url origin 2>/dev/null | sed -nE 's,.*github\.com[:/]([^/]+/[^/]+)$$,\1,p' | sed 's/\.git$$//')
 HEADERS := $(shell find src -name '*.h')
