@@ -1,6 +1,8 @@
 // Radian's frame can receive a new page path after layout, without a resize.
 import AppKit
 
+private final class TestSettings: NSWindow {}
+let RTRadianSettingsWindow = "settings"
 private final class TestShell: NSView {}
 private final class TestToolbar: NSView {}
 private final class TestField: NSView {}
@@ -13,6 +15,7 @@ let RTRadianGlassInk = "ink"
 let RTRadianShell = "shell", RTRadianFrame = "frame", RTRadianToolbarSurface = "toolbar"
 private let frame = NSView(frame: NSRect(x: 0, y: 0, width: 1024, height: 720))
 func RTClass(_ name: String) -> AnyClass! {
+    if name == RTRadianSettingsWindow { return TestSettings.self }
     if name == RTRadianFieldInput { return TestField.self }
     if name == RTRadianSidebarOmnibox { return TestOmnibox.self }
     if name == RTRadianSidebarNavigation { return TestNavigation.self }
@@ -124,20 +127,38 @@ func RTPatchOn(_ name: String) -> Bool { true }
     }
     let tint = layers.first { $0.contents != nil }!
     precondition(tint.opacity == 0.72)
+    window.alphaValue = 0
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    let settings = TestSettings(contentRect: frame.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+    settings.appearance = NSAppearance(named: .darkAqua)
+    let preview = TestShell(frame: frame.bounds)
+    settings.contentView = preview
+    let material = NSView(frame: frame.bounds)
+    material.wantsLayer = true
+    preview.addSubview(material)
+    RTBrowserTheme.update(material)
+    let thumbnail = material.layer!.sublayers!.first { $0.contents != nil }!
+    first.mode = .light
     first.intensity = 0.35
     RTBrowserTheme.save(first, in: 1)
     precondition(tint.opacity == 0.35)
+    precondition(thumbnail.opacity == 0.35 && preview.appearance?.name == .aqua)
+    precondition(settings.appearance?.name == .darkAqua)
     Spaces.active = 2
     RTBrowserTheme.refresh(window)
     precondition(tint.opacity == 0.72)
+    precondition(thumbnail.opacity == 0.72 && preview.appearance == nil)
     var second = BrowserPalette()
     second.points = BrowserPalette.presets[3]
     second.intensity = 0.91
     RTBrowserTheme.save(second, in: 2)
     precondition(tint.opacity == 0.91)
+    precondition(thumbnail.opacity == 0.91)
     Spaces.active = 1
     RTBrowserTheme.refresh(window)
     precondition(tint.opacity == 0.35)
+    precondition(thumbnail.opacity == 0.35)
     for (id, expected) in [(1, first), (2, second)] {
         let data = defaults.data(forKey: "browserThemePalette.\(id)")!
         let saved = try! JSONDecoder().decode(BrowserPalette.self, from: data)
@@ -148,13 +169,14 @@ func RTPatchOn(_ name: String) -> Bool { true }
     precondition(field.layer!.sublayers!.count == 2)
     RTBrowserTheme.enable(false)
     precondition(field.layer!.sublayers!.count == 1)
+    precondition(thumbnail.superlayer == nil && preview.appearance == nil)
     precondition(layers.allSatisfy { $0.superlayer == nil })
 }
 
 let RTRadianSidebar = "sidebar", RTRadianTabListContent = "document", RTRadianTabList = "list"
 enum Spaces {
     static var active = 1
-    static func shown(in window: NSWindow, state: Any) -> NSNumber? { NSNumber(value: active) }
+    static func shown(in window: NSWindow, state: Any) -> NSNumber? { window is TestSettings ? nil : NSNumber(value: active) }
 }
 func child(_ object: Any?, _ name: String) -> Any? { (object as? TestList)?.tiles }
 func pairs(_ dictionary: Any?) -> [(key: Any, value: Any)] {

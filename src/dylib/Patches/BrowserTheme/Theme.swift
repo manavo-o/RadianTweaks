@@ -97,7 +97,31 @@ private final class ThemeLayer: CALayer {
     private static let originals = NSMapTable<NSWindow, SavedAppearance>.weakToStrongObjects()
     private final class SavedAppearance {
         let value: NSAppearance?
-        init(_ window: NSWindow) { value = window.appearance }
+        init(_ value: NSAppearance?) { self.value = value }
+    }
+
+    // Settings embeds live browser shells for Simple and Compact. Its own
+    // controller has no active space, so mirror the front browser in both.
+    private static let previews = NSHashTable<NSView>.weakObjects()
+    private static let previewAppearances = NSMapTable<NSView, SavedAppearance>.weakToStrongObjects()
+    private static var mainObserver: NSObjectProtocol?
+
+    private static func isSettings(_ window: NSWindow) -> Bool {
+        RTClass(RTRadianSettingsWindow).map { window.isKind(of: $0) } ?? false
+    }
+
+    private static func frontBrowser() -> NSWindow? {
+        NSApp.orderedWindows.first { space($0) != nil }
+    }
+
+    private static func source(_ window: NSWindow) -> NSWindow? {
+        isSettings(window) ? frontBrowser() : window
+    }
+
+    private static func refreshPreviews() {
+        guard previews.count > 0 else { return }
+        let id = frontBrowser().flatMap(space)
+        for view in previews.allObjects where layer(in: view)?.space != id { update(view) }
     }
 
     private static func space(_ window: NSWindow) -> Int? {
@@ -128,7 +152,7 @@ private final class ThemeLayer: CALayer {
         RTDefaults().set(try? JSONEncoder().encode(palette), forKey: "\(key).\(id)")
         if old.mode != palette.mode { popover?.appearance = appearance(palette) }
         guard RTPatchOn("browserTheme") else { return }
-        for view in frames.allObjects where view.window.flatMap(space) == id { update(view) }
+        for view in frames.allObjects where view.window.flatMap(source).flatMap(space) == id { update(view) }
     }
 
     private static func appearance(_ palette: BrowserPalette) -> NSAppearance? {
@@ -152,7 +176,7 @@ private final class ThemeLayer: CALayer {
 
     static func customize() {
         let sidebars: [NSView] = RTViews(RTRadianSidebar)
-        guard let window = NSApp.orderedWindows.first(where: { w in sidebars.contains { $0.window === w } }) else {
+        guard let window = frontBrowser() else {
             NSSound.beep()
             return
         }
@@ -191,6 +215,7 @@ private final class ThemeLayer: CALayer {
         for view in frames.allObjects where view.window === window && layer(in: view)?.space != id {
             update(view)
         }
+        refreshPreviews()
     }
 
     // Radian composites its translucent glyphs separately from the glass.
@@ -281,11 +306,24 @@ private final class ThemeLayer: CALayer {
 
     @objc static func enable(_ enabled: Bool) {
         if enabled {
+            if mainObserver == nil {
+                mainObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification,
+                                                                       object: nil, queue: .main) { _ in
+                    refreshPreviews()
+                }
+            }
             for view in RTViews(RTRadianFrame) { update(view) }
             for view in RTViews(RTRadianToolbarSurface) { update(view) }
             for view in RTViews(RTRadianGlassInk) { updateInk(view) }
             for view in RTViews(RTRadianFieldInput) + RTViews(RTRadianTabList) { updateSurfaces(view) }
         } else {
+            if let mainObserver { NotificationCenter.default.removeObserver(mainObserver) }
+            mainObserver = nil
+            previews.removeAllObjects()
+            for shell in previewAppearances.keyEnumerator().allObjects as? [NSView] ?? [] {
+                shell.appearance = previewAppearances.object(forKey: shell)?.value
+            }
+            previewAppearances.removeAllObjects()
             for layers in surfaces.objectEnumerator()?.allObjects as? [[CALayer]] ?? [] {
                 for layer in layers { layer.removeFromSuperlayer() }
             }
@@ -319,12 +357,34 @@ private final class ThemeLayer: CALayer {
             return
         }
         frames.add(view)
-        if originals.object(forKey: window) == nil { originals.setObject(SavedAppearance(window), forKey: window) }
-        let id = space(window) ?? -1
+        let preview = isSettings(window)
+        if preview { previews.add(view) }
+        let active = source(window).flatMap(space)
+        if preview && active == nil {
+            layer(in: view)?.remove()
+            if !toolbar, let shell = view.superview, let original = previewAppearances.object(forKey: shell) {
+                previewAppearances.removeObject(forKey: shell)
+                shell.appearance = original.value
+            }
+            return
+        }
+        let id = active ?? -1
         let current = theme(id)
         let palette = current.palette
         let desired = appearance(palette)
-        if !toolbar && window.appearance != desired { window.appearance = desired }
+        if preview {
+            if !toolbar, let shell = view.superview {
+                if previewAppearances.object(forKey: shell) == nil {
+                    previewAppearances.setObject(SavedAppearance(shell.appearance), forKey: shell)
+                }
+                if shell.appearance != desired { shell.appearance = desired }
+            }
+        } else if !toolbar {
+            if originals.object(forKey: window) == nil {
+                originals.setObject(SavedAppearance(window.appearance), forKey: window)
+            }
+            if window.appearance != desired { window.appearance = desired }
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -338,7 +398,7 @@ private final class ThemeLayer: CALayer {
             root.addSublayer(wash)
         }
         wash.frame = root.bounds
-        let dark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if current.textures[dark] == nil { current.textures[dark] = palette.gradient(dark: dark) }
         let switched = wash.space != nil && wash.space != id
         if switched && editingWindow === window { popover?.close() }
