@@ -771,6 +771,13 @@ static BOOL IsHelperOrSelfFrontmost(void) {
     return NO;
 }
 
+static void OpenAccessibilitySettings(void) {
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt : (__bridge id)kCFBooleanTrue });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+    });
+}
+
 static void PromptPIN(NSWindow *hostWindow, NSString *message, void (^done)(BOOL unlocked, NSString *error, BOOL explained)) {
     NSAlert *alert = [NSAlert new];
     NSImage *icon = PasswordsAppIcon();
@@ -781,6 +788,8 @@ static void PromptPIN(NSWindow *hostWindow, NSString *message, void (^done)(BOOL
     alert.accessoryView = pinView;
     [alert addButtonWithTitle:@"Unlock"];
     [alert addButtonWithTitle:@"Cancel"];
+    BOOL offerSettings = PasswordsAutoCode.on && !AXIsProcessTrusted();
+    if (offerSettings) [alert addButtonWithTitle:@"Open Settings"];
     __weak NSAlert *weakAlert = alert;
     pinView.onComplete = ^(NSString *code) { [weakAlert.buttons.firstObject performClick:nil]; };
     [alert layout];
@@ -854,6 +863,7 @@ static void PromptPIN(NSWindow *hostWindow, NSString *message, void (^done)(BOOL
         if (response != NSAlertFirstButtonReturn) {
             if (response != NSModalResponseAbort && sBridgeReady) SendBridge(@"cancelChallenge", nil, nil);
             sPinOpen = NO;
+            if (offerSettings && response == NSAlertThirdButtonReturn) OpenAccessibilitySettings();
             return done(NO, nil, YES);
         }
         if (pin.length != 6) {
@@ -1539,16 +1549,14 @@ static void ConfirmAutoCode(RTPatch *patch, void (^allow)(BOOL)) {
     if (icon) alert.icon = icon;
     alert.messageText = @"Enter Verification Code Automatically?";
     alert.informativeText = trusted
-        ? @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nOnly allow this if you want Radian to approve Passwords pairing automatically."
-        : @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nNext, macOS will ask you to allow Radian in System Settings → Privacy & Security → Accessibility.";
+        ? @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nRadian already has Accessibility permission. Only allow this if you want Radian to approve Passwords pairing automatically."
+        : @"When Apple Passwords shows a 6-digit verification code, Radian will use Accessibility to read the code from Apple’s window and submit it on your behalf.\n\nNext, System Settings will open to Privacy & Security → Accessibility so you can allow Radian.";
     [alert addButtonWithTitle:@"Allow"];
     [alert addButtonWithTitle:@"Cancel"];
     void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
         sConfirmOpen = NO;
         if (response != NSAlertFirstButtonReturn) return allow(NO);
-        if (!AXIsProcessTrusted()) {
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES });
-        }
+        if (!AXIsProcessTrusted()) OpenAccessibilitySettings();
         allow(YES);
     };
     NSWindow *window = RTViews(RTRadianSettingsSidebar).firstObject.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
