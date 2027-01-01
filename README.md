@@ -50,7 +50,7 @@ To choose your own words, open **Search → Website Search** with a browser wind
 
 Search Router starts off. Turn it on in **Tweaks → Search** to send a query to AI with `!ai` or **Option-Return**. Choose a provider from the **AI Search** dropdown: **ChatGPT** (default), **Gemini**, **Claude**, or **Perplexity**.
 
-The separate **Route Questions Automatically** toggle starts off. When enabled, [Swift Search Router 0.2.0](https://github.com/manavo-o/swift-search-router/tree/0.2.0) handles English queries and common typos locally on your Mac. It can misclassify queries. Use **Shift-Return** or `!g` to bypass it and search normally.
+The separate **Route Questions Automatically** toggle starts off. When enabled, [Swift Search Router 0.2.1](https://github.com/manavo-o/swift-search-router/tree/0.2.1) handles English queries and common typos locally on your Mac. It can misclassify queries. Use **Shift-Return** or `!g` to bypass it and search normally.
 
 ChatGPT, Gemini, and Claude open their regular homepage with a one-time ID that the script strips from the address bar, select web search (and Instant on ChatGPT when available), clear a restored draft (with a **Copy previous draft** button), and send only when the account and composer stay unchanged with no attachments. Perplexity receives queries via URL, which may appear in history. Private windows are excluded.
 
