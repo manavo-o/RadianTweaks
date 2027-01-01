@@ -18,7 +18,7 @@ func firefoxPreferences() -> Data {
         "datareporting.policy.dataSubmissionEnabled": false, "toolkit.telemetry.enabled": false, "app.normandy.enabled": false,
         "network.captive-portal-service.enabled": false, "network.connectivity-service.enabled": false,
         "browser.safebrowsing.malware.enabled": false, "browser.safebrowsing.phishing.enabled": false, "media.gmp-manager.updateEnabled": false,
-        "dom.ipc.processCount": 1, "dom.ipc.processPrelaunch.enabled": false,
+        "dom.ipc.processCount": 1, "dom.ipc.processPrelaunch.enabled": false, "media.rdd-process.enabled": false,
     ]
     return Data(preferences.sorted { $0.key < $1.key }.map { key, value in
         let json = try! JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
@@ -48,7 +48,9 @@ func launchFirefox(executable: String, profileDir: String) throws -> (pid: pid_t
     disclaim(&attributes)
     posix_spawnattr_setsigdefault(&attributes, &signals)
     posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF))
-    let words = [executable, "--headless", "--no-remote", "--profile", profileDir, "--start-debugger-server", folder + "/s"]
+    // An empty window instead of the browser's own, which would take as much memory as everything else. Without any, extensions don't start.
+    let words = [executable, "--headless", "--no-remote", "--profile", profileDir, "--start-debugger-server", folder + "/s",
+                 "--chrome", "chrome://extensions/content/dummy.xhtml"]
     var argv = words.map { strdup($0) } + [nil], envp = environment.map { strdup("\($0)=\($1)") } + [nil], pid: pid_t = 0
     let result = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
     (argv + envp).forEach { free($0) }

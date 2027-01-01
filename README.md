@@ -67,7 +67,7 @@ Suggesting passkeys while you type in a field, and passkeys in a frame inside an
 
 Apple only shares passwords with browsers it has approved, and Radian isn't one yet. With **Passwords** on, RadianTweaks asks through one that is: whichever of Chrome, Edge, Brave, Vivaldi, Helium, Chromium (ungoogled), Firefox, Zen, LibreWolf and Waterfox you have installed. It runs a copy of it without a window, with a profile of its own, so your own browser and its data aren't touched. The copy takes no space until that browser updates.
 
-Click a login or verification code field and choose **Enable Password AutoFill**. macOS shows a 6-digit code, and you type it into Radian. That's once each time you open Radian. The browser starts then, and stops when Radian quits or you turn **Passwords** off. While it runs, it uses 200 to 500 MB of memory.
+Click a login or verification code field and choose **Enable Password AutoFill**. macOS shows a 6-digit code, and you type it into Radian. That's once each time you open Radian. The browser starts then, and stops when Radian quits or you turn **Passwords** off. While it runs, it uses 200 to 300 MB of memory.
 
 The menu isn't part of the page, so sites never see what's in it, and programs that use the `radian` command can't fill a password. They can read one you've filled in, like anything else on a page. Logins in private windows are never saved.
 
