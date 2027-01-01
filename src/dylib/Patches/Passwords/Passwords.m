@@ -23,6 +23,9 @@ static RTPatch *sPatch;
 static RTPageScript *sScript;
 static NSMutableSet<RTWebPage *> *sPages;
 
+static RTPatch PasswordsIdle;
+static NSTimer *sIdleTimer;
+static NSUInteger sUserRequests;
 static NSTask *sBridge;
 static NSFileHandle *sBridgeInput;
 static BOOL sBridgeReady;
@@ -129,6 +132,7 @@ static void Broadcast(NSString *channel, NSDictionary *detail) {
 static void BroadcastLock(void) { Broadcast(@"__lock", @{ @"locked" : @YES }); }
 
 static void DismissPanel(BOOL notifyPage);
+static void ResetIdleTimer(void);
 
 static void SetState(NSString *next) {
     if (!IsAllowedState(next)) return;
@@ -209,6 +213,7 @@ static void DismissPanel(BOOL notifyPage) {
 }
 
 static void Select(NSInteger index) {
+    ResetIdleTimer();
     sMenu.selected = sSelectedIndex = index;
     SendPanelState();
 }
@@ -384,6 +389,11 @@ static void FailAll(NSString *error) {
 }
 
 static void StopBridge(NSString *error) {
+    [sIdleTimer invalidate];
+    sIdleTimer = nil;
+    sAllLogins = @[];
+    sAllOtps = @[];
+    sPanelTyped = @"";
     DismissPanel(YES);
     BroadcastLock();
     [sBridgeInput closeAndReturnError:nil];
@@ -402,6 +412,17 @@ static void StopBridge(NSString *error) {
     ClearPendingUnlock();
     FailAll(error);
     sLastError = nil;
+}
+
+// Start counting once pairing and any user requests have finished. A site moving
+// focus between fields or an incoming verification code shouldn't keep the browser alive.
+static void ResetIdleTimer(void) {
+    [sIdleTimer invalidate];
+    sIdleTimer = nil;
+    if (!PasswordsIdle.on || !sBridgeReady || sPinOpen || sUserRequests) return;
+    sIdleTimer = [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *timer) {
+        StopBridge(nil);
+    }];
 }
 
 static void QueryAndShow(RTWebPage *page, NSString *fieldId, NSString *fieldKind);
@@ -472,6 +493,17 @@ static void SendBridge(NSString *action, NSDictionary *params, void (^done)(NSDi
     if (![sBridgeInput writeData:line error:&writeError]) {
         StopBridge(@"The Passwords bridge disconnected.");
     }
+}
+
+// Apple may wait for Touch ID longer than the idle interval.
+static void SendUserRequest(NSString *action, NSDictionary *params, void (^done)(NSDictionary *reply)) {
+    sUserRequests++;
+    ResetIdleTimer();
+    SendBridge(action, params, ^(NSDictionary *reply) {
+        sUserRequests--;
+        ResetIdleTimer();
+        done(reply);
+    });
 }
 
 static void EnsureBridge(void (^done)(BOOL ok, NSString *error)) {
@@ -865,6 +897,7 @@ static void PromptPIN(NSWindow *hostWindow, NSString *message, void (^done)(BOOL
 static void Unlock(NSWindow *hostWindow, void (^done)(BOOL unlocked, NSString *error, BOOL explained)) {
     if (sPinOpen) return done(NO, @"Pairing is already open.", YES);
     sPinOpen = YES;
+    ResetIdleTimer();
     EnsureBridge(^(BOOL ok, NSString *error) {
         if (!ok) {
             sPinOpen = NO;
@@ -993,6 +1026,7 @@ static void ActivateItemAtIndex(NSInteger index) {
     NSInteger inputVersion = sPanelInputVersion;
     NSString *kind = item[@"kind"];
     if ([kind isEqual:@"busy"]) return;
+    ResetIdleTimer();
 
     if ([kind isEqual:@"unlock"] && !sBridgeReady && !sPinOpen && !sUnlockPage) ShowBusyPanel();
     else DismissPanel(YES);
@@ -1011,6 +1045,8 @@ static void ActivateItemAtIndex(NSInteger index) {
                 NSString *pendingFieldId = sUnlockFieldId;
                 if (pendingPage == page && [pendingFieldId isEqual:fieldId]) ClearPendingUnlock();
                 if (sPanelItems.count && [sPanelItems[0][@"kind"] isEqual:@"busy"]) DismissPanel(YES);
+                if (sBridgeReady && !unlocked) StopBridge(nil);
+                else ResetIdleTimer();
                 if (!unlocked) {
                     if (!explained && error.length) ShowUnlockError(error, hostWindow);
                     return;
@@ -1042,7 +1078,7 @@ static void ActivateItemAtIndex(NSInteger index) {
             if (!IsAllowedURL(url) || !NSApp.active) return;
             EnsureBridge(^(BOOL ok, NSString *error) {
                 if (!ok) return OpenPasswordsFallback();
-                SendBridge(@"launchPasswordsApp", @{ paramKey : url }, ^(NSDictionary *reply) {
+                SendUserRequest(@"launchPasswordsApp", @{ paramKey : url }, ^(NSDictionary *reply) {
                     if (![reply[@"ok"] boolValue]) OpenPasswordsFallback();
                 });
             });
@@ -1061,7 +1097,7 @@ static void ActivateItemAtIndex(NSInteger index) {
         [page findURL:^(NSString *url) {
             NSString *origin = OriginOfURL(url);
             if (!origin || !NSApp.active || (expectedOrigin && ![origin isEqual:expectedOrigin])) return;
-            SendBridge(@"getPassword", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username }, ^(NSDictionary *reply) {
+            SendUserRequest(@"getPassword", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username }, ^(NSDictionary *reply) {
                 if (![reply[@"ok"] boolValue]) {
                     ShowAlert(@"Couldn’t Fill Password", reply[@"error"] ?: @"Apple Passwords didn’t return a password.", hostWindow);
                     return;
@@ -1101,7 +1137,7 @@ static void ActivateItemAtIndex(NSInteger index) {
         [page findURL:^(NSString *url) {
             NSString *origin = OriginOfURL(url);
             if (!origin || !NSApp.active || (expectedOrigin && ![origin isEqual:expectedOrigin])) return;
-            SendBridge(@"readOneTimeCode", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username }, ^(NSDictionary *reply) {
+            SendUserRequest(@"readOneTimeCode", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username }, ^(NSDictionary *reply) {
                 if (![reply[@"ok"] boolValue]) {
                     ShowAlert(@"Couldn’t Fill Verification Code", reply[@"error"] ?: @"Apple Passwords didn’t return a verification code.", hostWindow);
                     return;
@@ -1215,6 +1251,7 @@ static void Received(RTWebPage *page, NSString *text) {
         sPanelFieldRect = rect;
         sPanelViewport = viewport;
         sPanelInputVersion = [msg[@"inputVersion"] isKindOfClass:NSNumber.class] ? [msg[@"inputVersion"] integerValue] : sPanelInputVersion;
+        ResetIdleTimer();
         if (sPanelLoading) return;
         if (sBridgeReady && [sState isEqual:@"unlocked"]) BuildUnlockedMenu();
         else if (!typed.length) ShowLockedPanel();
@@ -1249,7 +1286,7 @@ static void Received(RTWebPage *page, NSString *text) {
         if (!IsValidFieldString(username, kMaxUsernameLength, YES) || !IsValidFieldString(password, kMaxPasswordLength, NO)) return;
         [page findURL:^(NSString *url) {
             if (!IsAllowedURL(url) || !NSApp.active) return;
-            SendBridge(@"saveLogin", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username, @"password" : password }, ^(NSDictionary *reply) {
+            SendUserRequest(@"saveLogin", @{ @"tabId" : @(page.tabID), @"url" : url, @"username" : username, @"password" : password }, ^(NSDictionary *reply) {
                 (void)reply;
             });
         }];
@@ -1314,4 +1351,16 @@ RT_PATCH(Passwords) {
     .available = Available,
     .install = Install,
     .apply = Apply,
+};
+
+static void ApplyIdle(RTPatch *patch) { ResetIdleTimer(); }
+
+RT_PATCH(PasswordsIdle) {
+    .key = @"passwordsIdle",
+    .order = 116,
+    .title = @"Disconnect After 1 Minute of Inactivity",
+    .detail = @"Quits the background browser to free memory. You’ll need a new 6-digit code next time.",
+    .section = @"Websites",
+    .partOf = @"passwords",
+    .apply = ApplyIdle,
 };

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Tests that pages reach the passwords tweak in the test copy of Radian, alongside passkeys,
 # with a stand-in for apple-passwords. Run by make test.
+# Pass --idle to also wait for a real minute and check shutdown and restart.
 set -uo pipefail
 cd "${0:A:h}/.."
 scripts/test-copy || exit 1
@@ -13,6 +14,7 @@ cp build/Inspect.dylib $RADIANPATCH_HOME/.new && mv -f $RADIANPATCH_HOME/.new $R
 export RADIANTWEAKS_APPLE_PASSWORDS=$test/apple-passwords
 cleanup() {
   rm -f $RADIANTWEAKS_APPLE_PASSWORDS
+  defaults delete $RADIANTWEAKS_DOMAIN passwordsIdle 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passwords 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN passkeys 2>/dev/null || true
   defaults delete $RADIANTWEAKS_DOMAIN commandLine 2>/dev/null || true
@@ -21,6 +23,7 @@ cleanup() {
 trap cleanup EXIT
 
 defaults write $RADIANTWEAKS_DOMAIN passwords -bool YES
+defaults write $RADIANTWEAKS_DOMAIN passwordsIdle -bool $([[ ${1:-} == --idle ]] && echo YES || echo NO)
 defaults write $RADIANTWEAKS_DOMAIN passkeys -bool YES
 defaults write $RADIANTWEAKS_DOMAIN commandLine -bool YES
 
@@ -28,9 +31,11 @@ saved_file=$test/passwords-saved.json
 rm -f $saved_file
 cat >$RADIANTWEAKS_APPLE_PASSWORDS <<S
 #!/usr/bin/env python3
-import json, sys
+import json, os, sys
 
 assert len(sys.argv) == 3 and sys.argv[1] == "--bridge"
+with open(os.path.join(sys.argv[2], "test.pid"), "w") as out:
+    print(os.getpid(), file=out)
 state = "needs_pin"
 
 def send(obj):
@@ -74,7 +79,7 @@ for line in sys.stdin:
 S
 chmod +x $RADIANTWEAKS_APPLE_PASSWORDS
 
-python3 -I - $RADIANPATCH_APP $RADIANPATCH_HOME $test/passwords.log $saved_file <<'P'
+python3 -I - $RADIANPATCH_APP $RADIANPATCH_HOME $test/passwords.log $saved_file "${1:-}" <<'P'
 import http.server, json, os, subprocess, sys, threading, time
 
 app, home, log_path, saved_file = sys.argv[1:5]
@@ -186,6 +191,29 @@ if events['loaded'].wait(25):
         data = json.load(open(saved_file))
         said['save'] = 'ok' if data.get('username') == 'newuser@example.com' and data.get('password') == 'newpass99' else str(data)
 
+if sys.argv[5] == '--idle' and said.get('save') == 'ok':
+    def helper_pid():
+        with open(os.path.join(home, 'passwords', 'test.pid')) as f:
+            return int(f.read())
+
+    pid = helper_pid()
+    start = time.monotonic()
+    while time.monotonic() - start < 70:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.2)
+    elapsed = time.monotonic() - start
+    said['idle'] = 'ok' if 59 <= elapsed < 70 else f'waited {elapsed:.1f}s'
+    rcli('eval', 'document.getElementById("login-form").reset()')
+    rcli('click', '#user')
+    time.sleep(0.5)
+    dormant = helper_pid() == pid
+    press_return()
+    time.sleep(1.2)
+    said['restart'] = 'ok' if dormant and helper_pid() != pid else 'unexpected helper lifetime'
+
 failed = 0
 for name, title in {
     'hidden': "a page can't tell that Radian listens to it",
@@ -196,6 +224,8 @@ for name, title in {
     'twostep': 'a two-step login fills only the username',
     'otp': 'a verification code fills a six-box widget',
     'save': 'typing a new password and submitting saves it',
+    **({'idle': 'the helper quits one minute after the last use',
+        'restart': 'only choosing Passwords starts a new helper'} if sys.argv[5] == '--idle' else {}),
 }.items():
     result = said.get(name, 'no answer')
     print(f'✓ {title}' if result == 'ok' else f'✗ {title}: {result}')
