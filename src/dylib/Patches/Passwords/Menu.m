@@ -224,15 +224,25 @@ static BOOL IsReduced(void) { return NSWorkspace.sharedWorkspace.accessibilityDi
 }
 
 - (BOOL)showAtField:(NSRect)field inViewport:(NSSize)viewport ofBrowser:(NSView *)browser replacing:(RTPasswordsMenu *)last {
-    // Radian has a row ready in each page area, sized to the visible web viewport (below the toolbar in Simple mode).
-    // The CEF browser view itself is oversized vertically behind the toolbar, so its visibleRect is shifted up.
+    // Radian has a row ready in each page area, over the page. The CEF browser view extends behind
+    // Simple mode's top toolbar (ShellToolbarSurfaceView), so inset the visible area below it.
     NSView *over = nil;
     for (NSView *each in RTViews(RTRadianPasswordRow)) if (each.superview && [browser isDescendantOf:each.superview]) over = each;
     NSView *area = over.superview ?: browser.superview;
-    if (!area || NSIsEmptyRect(browser.visibleRect)) return NO;
+    NSRect page = browser.visibleRect;
+    if (!area || NSIsEmptyRect(page)) return NO;
 
-    NSRect seen = (over && !NSIsEmptyRect(over.frame)) ? [self flip:over.frame in:area]
-        : [self flip:[area convertRect:browser.visibleRect fromView:browser] in:area];
+    NSRect seen = [self flip:[area convertRect:page fromView:browser] in:area];
+    for (NSView *sub in area.subviews) {
+        if (sub.hidden || NSIsEmptyRect(sub.frame)) continue;
+        if (![NSStringFromClass(sub.class) hasSuffix:@"ShellToolbarSurfaceView"]) continue;
+        NSRect bar = [self flip:sub.frame in:area];
+        if (NSMinY(bar) <= 1 && NSMaxY(bar) > NSMinY(seen) && NSMaxY(bar) < NSMaxY(seen)) {
+            CGFloat inset = NSMaxY(bar) - NSMinY(seen);
+            seen.origin.y += inset;
+            seen.size.height -= inset;
+        }
+    }
     if (NSIsEmptyRect(seen)) return NO;
 
     CGFloat x = NSWidth(seen) / MAX(viewport.width, 1), y = NSHeight(seen) / MAX(viewport.height, 1);
